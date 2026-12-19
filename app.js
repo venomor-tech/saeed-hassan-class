@@ -1978,12 +1978,18 @@ function classForm(editing) {
     const typeNow = ui.clsType || types[0];
     const yearSel = listField({ label: 'السنة الدراسية', model: 'clsYear', list: years, cur: yearNow, kind: 'year' });
     const typeSel = listField({ label: 'نوع الطالب', model: 'clsType', list: types, cur: typeNow, kind: 'type' });
+    /* جوه قسم موجود: السنة والنوع جايين من القسم، مش بنسأله تاني */
+    const deptFixed = inDept
+        ? '<div class="f-dept-fixed"><span>السنة الدراسية: <b>' + esc(yearNow) + '</b></span>' +
+          '<span>نوع الطالب: <b>' + esc(typeNow) + '</b></span>' +
+          '<span class="f-dept-fixed-note">جايين من القسم ده، ومش بيتغيروا هنا</span></div>'
+        : '';
     const dayButtons = DAYS.map((d, i) =>
         '<button type="button" class="f-chip' + (days.indexOf(i) >= 0 ? ' is-on' : '') + '" data-act="toggleDay" data-day="' + i + '">' + d + '</button>'
     ).join('');
     return card(sec(title, hint) +
         '<form class="f-form" data-submit="' + (editing ? 'saveClass' : 'addClass') + '">' +
-        '<div class="f-form-row' + ((ui.typesOpen || ui.yearsOpen) ? ' has-open' : '') + '">' + yearSel + typeSel + '</div>' +
+        (inDept ? deptFixed : '<div class="f-form-row' + ((ui.typesOpen || ui.yearsOpen) ? ' has-open' : '') + '">' + yearSel + typeSel + '</div>') +
         '<label class="f-field"><span class="f-field-label">اسم المجموعة</span>' +
         '<input class="f-input" data-model="clsName" value="' + esc(ui.clsName || '') + '" placeholder="مثال: مجموعة الخميس"></label>' +
         '<div class="f-field"><span class="f-field-label">أيام المجموعة</span>' +
@@ -4568,6 +4574,9 @@ function injectStyles() {
         '.f-seg-btn.is-note{color:var(--f-ink3)}',
         '.f-seg-btn.is-note.has-note{color:var(--f-blue);font-weight:600}',
         '.f-notecard{border-color:#e8d9b6;background:#fffdf4}',
+        '.f-dept-fixed{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;background:var(--f-blue-soft);border:1px solid #cfe3e0;border-radius:12px;padding:9px 12px;margin:0 0 12px;font-size:12.5px;color:var(--f-ink2)}',
+        '.f-dept-fixed b{color:var(--f-ink);font-weight:800}',
+        '.f-dept-fixed-note{font-size:11.5px;color:var(--f-ink3)}',
         '.f-hw-btn{font:inherit;font-size:12px;font-weight:600;min-height:32px;padding:0 10px;border-radius:9px;border:1px solid var(--f-line);background:#fffdf9;color:var(--f-ink2);cursor:pointer;white-space:nowrap}',
         '.f-hw-btn.is-y.is-on{background:var(--f-green-soft);border-color:#bfe3cb;color:var(--f-green);font-weight:700}',
         '.f-hw-btn.is-n.is-on{background:var(--f-red-soft);border-color:#f6c9c9;color:var(--f-red);font-weight:700}',
