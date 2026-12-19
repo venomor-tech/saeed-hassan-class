@@ -4,11 +4,30 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f3f5f9">
-<title>فصلي — أ. سعيد حسن</title>
+<title>تقيمي · أ. سعيد حسن</title>
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="dns-prefetch" href="https://www.gstatic.com">
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+<link rel="dns-prefetch" href="https://firestore.googleapis.com">
+<link rel="preload" as="script" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js">
+<link rel="preload" as="script" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js">
+<link rel="preload" as="script" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js">
 <link rel="stylesheet" href="app.css">
+<style>
+#boot{min-height:62vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:40px 16px;text-align:center;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,Arial,sans-serif}
+#boot .b1{font-size:23px;font-weight:800;color:#1a1917;letter-spacing:-.01em}
+#boot .b2{font-size:13px;font-weight:600;color:#57534a}
+#boot .b3{margin-top:16px;font-size:14.5px;color:#837c6f}
+</style>
 </head>
 <body>
-<div id="app"></div>
+<div id="app"><div id="boot"><div class="b1">تقيمي</div><div class="b2">أ. سعيد حسن</div><div class="b3" id="boot-msg">جاري التحميل…</div></div></div>
 <script src="app.js"></script>
+<script>
+setTimeout(function () {
+  var m = document.getElementById('boot-msg');
+  if (m) m.textContent = 'التحميل بياخد وقت. استنى لحظة أو حدّث الصفحة.';
+}, 12000);
+</script>
 </body>
 </html>
