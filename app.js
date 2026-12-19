@@ -431,6 +431,14 @@ const DemoApi = {
         st.attendance = next;
         this.persist();
     },
+    async setHw(classId, studentId, date, val) {
+        const st = this.store.students.find((s) => s.id === studentId);
+        if (!st) return;
+        const next = Object.assign({}, st.hw || {});
+        if (!val) delete next[date]; else next[date] = val;
+        st.hw = next;
+        this.persist();
+    },
     async setScore(classId, studentId, grade) {
         const st = this.store.students.find((s) => s.id === studentId);
         if (!st) return;
@@ -729,7 +737,7 @@ const FirebaseApi = {
         await Promise.all(cs.docs.map(async (cd) => {
             const cls = Object.assign({ id: cd.id }, cd.data());
             classes.push(cls);
-            const [gr, at, sk, no, co, mt, bd, ac] = await Promise.all([
+            const [gr, at, sk, no, co, mt, bd, ac, hm] = await Promise.all([
                 this.col(cls.id, 'grades').get(),
                 this.col(cls.id, 'attendance').get(),
                 this.col(cls.id, 'skills').get(),
@@ -737,7 +745,8 @@ const FirebaseApi = {
                 this.col(cls.id, 'contact').get(),
                 this.col(cls.id, 'materials').get(),
                 this.col(cls.id, 'board').doc('current').get(),
-                this.col(cls.id, 'access').get()
+                this.col(cls.id, 'access').get(),
+                this.col(cls.id, 'homework').get()
             ]);
             const byId = {};
             const touch = (id) => { byId[id] = byId[id] || { id: id, classId: cls.id, name: '', phone: '', note: '', skills: {}, attendance: {}, grades: {} }; return byId[id]; };
@@ -749,6 +758,7 @@ const FirebaseApi = {
             Object.keys(banned).forEach((sid) => { touch(sid).banned = banned[sid] || null; });
             gr.forEach((d) => { touch(d.id).grades = d.data().items || {}; });
             at.forEach((d) => { touch(d.id).attendance = d.data().marks || {}; });
+            hm.forEach((d) => { touch(d.id).hw = d.data().marks || {}; });
             sk.forEach((d) => { touch(d.id).skills = d.data().levels || {}; });
             no.forEach((d) => { touch(d.id).note = d.data().text || ''; touch(d.id).parentMsgs = d.data().pmsgs || []; });
             co.forEach((d) => {
@@ -780,7 +790,7 @@ const FirebaseApi = {
         await this.db.collection('classes').doc(id).set(clean, { merge: true });
     },
     async removeClass(id) {
-        const subs = ['grades', 'attendance', 'skills', 'notes', 'contact', 'access', 'materials', 'board'];
+        const subs = ['grades', 'attendance', 'skills', 'notes', 'contact', 'access', 'materials', 'board', 'homework'];
         for (const sub of subs) {
             const snap = await this.col(id, sub).get();
             const batch = this.db.batch();
@@ -844,6 +854,10 @@ const FirebaseApi = {
     async setMark(classId, studentId, date, mark) {
         const val = mark ? mark : firebase.firestore.FieldValue.delete();
         await this.col(classId, 'attendance').doc(studentId).set({ marks: { [date]: val } }, { merge: true });
+    },
+    async setHw(classId, studentId, date, val) {
+        const v = val ? val : firebase.firestore.FieldValue.delete();
+        await this.col(classId, 'homework').doc(studentId).set({ marks: { [date]: v } }, { merge: true });
     },
     async clearDay(classId, date, roster) {
         const batch = this.db.batch();
@@ -1276,6 +1290,12 @@ function medal(n) { return '<span class="f-medal' + (n <= 3 ? ' is-' + n : '') +
 
 /* الشريط اللي فوق: كل قسم وعدد طلابه، وانتقال سريع بينهم */
 /* فوق خالص: القسم باسمه، وتحته مجموعاته، وتحت كل مجموعة أيامها */
+/* واجب الطالب في يوم معيّن: y = عمل، n = لا */
+function hwOf(st, date) {
+    if (!st) return '';
+    const m = st.hw || {};
+    return m[date] || '';
+}
 function groupDaysText(c) {
     const ds = classDays(c);
     if (!ds.length) return 'أيامها لسه مش متحددة';
@@ -1670,31 +1690,37 @@ function viewHome() {
         const m = marks[st.id];
         const prev = prevMarkOf(st, today);
         const state = m ? (MARK_LABEL[m] + ' النهاردة') : (prev ? (PREV_WORD[prev] + ' المرة اللي فاتت') : '');
-        const editing = S.ui.noteFor === st.id;
-        const noteBlock = editing
-            ? '<span class="f-row-note is-edit">' +
-              '<input class="f-input f-note-input" data-model="noteText" value="' + esc(S.ui.noteText || '') + '" placeholder="ملاحظة عن الطالب">' +
-              '<span class="f-note-actions">' + btn('حفظ', 'noteSave', { id: st.id }, 'quiet', true) + btn('إلغاء', 'noteCancel', null, 'quiet', true) + '</span></span>'
-            : (String(st.note || '').trim()
-                ? '<button type="button" class="f-row-note is-set" data-act="noteEdit" data-id="' + esc(st.id) + '"><span class="f-row-note-tag">ملاحظة:</span> ' + esc(st.note) + '</button>'
-                : '<button type="button" class="f-row-note" data-act="noteEdit" data-id="' + esc(st.id) + '">+ ملاحظة</button>');
+        const hasNote = !!String(st.note || '').trim();
+        const hwv = hwOf(st, today);
+        const noteBtn = '<button type="button" class="f-seg-btn is-note' + (hasNote ? ' has-note' : '') + '" data-act="' + (hasNote ? 'noteShow' : 'noteEdit') + '" data-id="' + esc(st.id) + '">ملاحظة</button>';
         return '<li class="f-home-row">' +
-            '<div class="f-home-name' + (editing ? ' is-editing' : '') + '"><span class="f-row-name">' + esc(st.name) + '</span>' +
-            (state ? '<span class="f-row-state is-' + esc(m || prev) + '">' + esc(state) + '</span>' : '') +
-            noteBlock + '</div>' +
+            '<div class="f-home-name"><span class="f-row-name">' + esc(st.name) + '</span>' +
+            (state ? '<span class="f-row-state is-' + esc(m || prev) + '">' + esc(state) + '</span>' : '') + '</div>' +
             '<div class="f-home-acts">' +
             (canAtt
                 ? '<span class="f-seg">' + ['p', 'l', 'a'].map((k) =>
                     '<button type="button" class="f-seg-btn is-' + k + (m === k ? ' is-on' : '') + '" data-act="mark" data-id="' + esc(st.id) + '" data-mark="' + k + '" data-date="' + esc(today) + '">' + MARK_LABEL[k] + '</button>'
-                  ).join('') + '</span>'
-                : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>') +
+                  ).join('') +
+                  '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">واجب</button>' +
+                  '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">لا</button>' +
+                  noteBtn +
+                  '</span>'
+                : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>' + (hasNote ? '<button type="button" class="f-seg-btn is-note has-note" data-act="noteShow" data-id="' + esc(st.id) + '">ملاحظة</button>' : '')) +
             (canGrades ? btn('الدرجة', 'homeGrade', { id: st.id }, 'quiet', true) : '') +
             (canMsg ? btn('رسالة', 'openReport', { id: st.id }, 'quiet', true) : '') +
             '</div></li>';
     }).join('') + '</ul>' : card(empty('مفيش طلاب في المجموعة دي لسه. ضيفهم من صفحة «الطلاب».') +
         '<a class="f-btn f-btn-primary f-btn-inline" href="#/students">ضيف طالب</a>');
 
-    return '<div class="f-home-head"><div><strong>' + esc(className(cls)) + '</strong>' +
+    const noteStu = (S.ui.noteOpen || S.ui.noteFor) ? S.students.find((x) => x.id === (S.ui.noteOpen || S.ui.noteFor)) : null;
+    const noteCard = !noteStu ? '' : card(sec('ملاحظة ' + noteStu.name, 'بينك وبين نفسك، مش بتظهر في الصف') +
+        (S.ui.noteFor === noteStu.id
+            ? '<input class="f-input" data-model="noteText" value="' + esc(S.ui.noteText || '') + '" placeholder="اكتب الملاحظة">' +
+              '<div class="f-stu-actions">' + btn('حفظ الملاحظة', 'noteSave', { id: noteStu.id }, 'primary', true) + btn('إلغاء', 'noteCancel', null, 'quiet', true) + '</div>'
+            : '<p class="f-p">' + esc(String(noteStu.note || '').trim() || 'مافيش ملاحظة.') + '</p>' +
+              '<div class="f-stu-actions">' + btn('تعديل', 'noteEdit', { id: noteStu.id }, 'quiet', true) + btn('إغلاق', 'noteHide', null, 'quiet', true) + '</div>'), 'f-notecard');
+
+    return noteCard + '<div class="f-home-head"><div><strong>' + esc(className(cls)) + '</strong>' +
         '<span>' + esc(deptLabel(cls)) + ' · ' + esc(longDate(new Date())) + (g ? ' · ' + esc(g) : '') + '</span></div>' +
         btn('رسالة للكل', 'homeMsgOn', null, 'primary', true) + '</div>' +
         (offDay ? '<div class="f-home-last">' +
@@ -2461,7 +2487,12 @@ function viewAttendance() {
                         : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>')
                   ).join('')
                 : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>';
-            return '<li class="f-att"><span class="f-att-name">' + esc(st.name) + '</span><span class="f-seg">' + seg + '</span></li>';
+            const hwv = hwOf(st, date);
+            const hwSeg = canDo('attendance')
+                ? '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">واجب</button>' +
+                  '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">لا</button>'
+                : (hwv ? '<span class="f-pill is-' + (hwv === 'y' ? 'p' : 'a') + '">واجب: ' + (hwv === 'y' ? 'عمل' : 'لا') + '</span>' : '');
+            return '<li class="f-att"><span class="f-att-name">' + esc(st.name) + '</span><span class="f-seg">' + seg + hwSeg + '</span></li>';
         }).join('') + '</ul>' : empty('مافيش طلاب في المجموعة دي.')));
 }
 
@@ -3328,13 +3359,44 @@ document.addEventListener('click', (ev) => {
         render(); return;
     }
     if (act === 'noteCancel') { ui.noteFor = ''; ui.noteText = ''; render(); return; }
+    if (act === 'noteShow') { ui.noteOpen = id; ui.noteFor = ''; render(); return; }
+    if (act === 'noteHide') { ui.noteOpen = ''; render(); return; }
+    if (act === 'hw') {
+        if (!cls) return;
+        const hdate = el.getAttribute('data-date');
+        const want = el.getAttribute('data-hw');
+        const hst = S.students.find((x) => x.id === id);
+        if (!hst) return;
+        const now = hwOf(hst, hdate);
+        if (now === want) return;
+        const next = Object.assign({}, hst.hw || {});
+        if (want) next[hdate] = want; else delete next[hdate];
+        hst.hw = next;
+        S.err = '';
+        render();
+        guard(async () => {
+            try {
+                await Api.setHw(cls.id, id, hdate, want);
+            } catch (e) {
+                const s2 = S.students.find((x) => x.id === id);
+                if (s2) {
+                    const back = Object.assign({}, s2.hw || {});
+                    if (now) back[hdate] = now; else delete back[hdate];
+                    s2.hw = back;
+                }
+                throw e;
+            }
+            Promise.resolve(syncBoard(cls.id)).catch(() => {});
+        });
+        return;
+    }
     if (act === 'noteSave') {
         if (!cls) return;
         const text = String(ui.noteText || '').trim();
         const st = S.students.find((x) => x.id === id);
         const before = st ? String(st.note || '') : '';
         if (st) st.note = text;
-        ui.noteFor = ''; ui.noteText = '';
+        ui.noteFor = ''; ui.noteText = ''; ui.noteOpen = id;
         S.err = '';
         render();
         guard(async () => {
@@ -4494,6 +4556,21 @@ function injectStyles() {
         '.f-input,.f-field input,.f-field select{background:#fffdf9}',
         '.f-empty{font-size:13.5px;color:var(--f-ink3);background:#fbf7ee;border:1px dashed var(--f-line);border-radius:12px;padding:14px;text-align:center}',
         '.f-stu-actions{justify-content:flex-end}',
+        '.f-note-toggle{border:0;background:none;padding:0;margin:3px 0 0;font:inherit;font-size:11.5px;font-weight:600;color:var(--f-blue);cursor:pointer;text-decoration:underline;text-underline-offset:3px}',
+        '.f-note-toggle.is-empty{color:var(--f-ink3);text-decoration:none;font-weight:500}',
+        '.f-note-open{display:block;margin:5px 0 0;background:var(--f-amber-soft);border:1px solid #f2dcaa;border-radius:10px;padding:7px 9px}',
+        '.f-note-text{display:block;font-size:12px;color:var(--f-ink);line-height:1.5;white-space:normal}',
+        '.f-note-actions{display:flex;gap:6px;margin-top:5px}',
+        '.f-note-actions .f-btn{min-height:28px;padding:2px 10px;font-size:11.5px}',
+        '.f-hw{display:inline-flex;gap:5px;align-items:center}',
+        '.f-seg-btn.is-y.is-on{background:var(--f-green-soft);border-color:#bfe3cb;color:var(--f-green);font-weight:700}',
+        '.f-seg-btn.is-n.is-on{background:var(--f-red-soft);border-color:#f6c9c9;color:var(--f-red);font-weight:700}',
+        '.f-seg-btn.is-note{color:var(--f-ink3)}',
+        '.f-seg-btn.is-note.has-note{color:var(--f-blue);font-weight:600}',
+        '.f-notecard{border-color:#e8d9b6;background:#fffdf4}',
+        '.f-hw-btn{font:inherit;font-size:12px;font-weight:600;min-height:32px;padding:0 10px;border-radius:9px;border:1px solid var(--f-line);background:#fffdf9;color:var(--f-ink2);cursor:pointer;white-space:nowrap}',
+        '.f-hw-btn.is-y.is-on{background:var(--f-green-soft);border-color:#bfe3cb;color:var(--f-green);font-weight:700}',
+        '.f-hw-btn.is-n.is-on{background:var(--f-red-soft);border-color:#f6c9c9;color:var(--f-red);font-weight:700}',
         /* صفوف الرئيسية: زجزاج نضيف على الموبايل، وفواصل واضحة على الكمبيوتر */
         '.f-home-acts{flex:0 0 auto;margin-inline-start:auto}',
         '.f-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}',
