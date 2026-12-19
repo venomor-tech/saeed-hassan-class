@@ -16,7 +16,7 @@ const FIREBASE_CONFIG = {
 /* Put your own Firebase Auth uid here (Authentication → Users → User UID).
    Any signed-in uid in this list is the teacher, without needing a document
    in Firestore. The users/{uid} role still works as a fallback. */
-const TEACHER_UIDS = ["y1mkg6vNlfPL52q3zXei1C5pPDn1"];
+const TEACHER_UIDS = ["K3reTXbTawWKORSemZ2aQ1rGld2", "y1mkg6vNlfPL52q3zXei1C5pPDn1"];
 
 /* ============================ 2. CONSTANTS ============================ */
 const TEACHER = { name: 'أ. سعيد حسن', subject: 'لغة عربية', stage: 'المرحلة الثانوية' };
@@ -282,6 +282,10 @@ const DemoApi = {
     },
 
     async addClass(rec) { this.store.classes.push(rec); this.persist(); },
+    async updateClass(id, patch) {
+        this.store.classes = this.store.classes.map((c) => (c.id === id ? Object.assign({}, c, patch) : c));
+        this.persist();
+    },
     async removeClass(id) {
         this.store.classes = this.store.classes.filter((c) => c.id !== id);
         this.store.students = this.store.students.filter((s) => s.classId !== id);
@@ -489,6 +493,12 @@ const FirebaseApi = {
         delete patch.id;
         await this.db.collection('classes').doc(rec.id).set(patch);
     },
+    async updateClass(id, patch) {
+        const clean = Object.assign({}, patch);
+        delete clean.id;
+        delete clean.code;
+        await this.db.collection('classes').doc(id).set(clean, { merge: true });
+    },
     async removeClass(id) {
         const subs = ['grades', 'attendance', 'skills', 'notes', 'contact', 'materials', 'board'];
         for (const sub of subs) {
@@ -586,6 +596,55 @@ function loadPrefs() {
     try { const p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); S.classId = p.classId || ''; S.studentId = p.studentId || ''; } catch (e) { /* ignore */ }
 }
 
+function isoOf(d) {
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return d.getFullYear() + '-' + m + '-' + day;
+}
+
+/* المجموعة: يوم أو أكتر + ميعاد. بنقرأ days الجديدة، وبنفهم day القديمة لو موجودة */
+function classDays(cls) {
+    if (!cls) return [];
+    if (Array.isArray(cls.days)) {
+        return cls.days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6).sort((a, b) => a - b);
+    }
+    const n = Number(cls.day);
+    return Number.isInteger(n) && n >= 0 && n <= 6 ? [n] : [];
+}
+function daysLabel(cls) {
+    const d = classDays(cls);
+    return d.length ? d.map((n) => DAYS[n]).join(' و ') : '';
+}
+function timeLabel(t) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || ''));
+    if (!m) return '';
+    let h = Number(m[1]);
+    const suffix = h < 12 ? 'ص' : 'م';
+    h = h % 12;
+    if (h === 0) h = 12;
+    return h + ':' + m[2] + ' ' + suffix;
+}
+function groupLine(cls) {
+    return [daysLabel(cls), timeLabel(cls && cls.time)].filter(Boolean).join(' · ');
+}
+/* آخر يوم من أيام المجموعة — النهاردة لو النهاردة من أيامها */
+function dateForClass(cls) {
+    const days = classDays(cls);
+    if (!days.length) return todayIso();
+    const now = new Date();
+    for (let i = 0; i < 7; i++) {
+        const d = new Date(now.getTime());
+        d.setDate(now.getDate() - i);
+        if (days.indexOf(d.getDay()) >= 0) return isoOf(d);
+    }
+    return todayIso();
+}
+function dateForDay(dow) {
+    const d = new Date();
+    d.setDate(d.getDate() - ((d.getDay() - dow + 7) % 7));
+    return isoOf(d);
+}
+
 function currentClass() { return S.classes.find((c) => c.id === S.classId) || S.classes[0] || null; }
 function rosterOf(classId) { return S.students.filter((s) => s.classId === classId); }
 
@@ -622,10 +681,21 @@ function dayBars(items) {
 
 function medal(n) { return '<span class="f-medal' + (n <= 3 ? ' is-' + n : '') + '">' + n + '</span>'; }
 
+/* الشريط اللي فوق: كل قسم وعدد طلابه، وانتقال سريع بينهم */
+function sectionBar() {
+    if (!S.classes.length) return '';
+    const cur = currentClass();
+    return '<div class="f-chips f-chips-bar" role="group" aria-label="اختيار القسم">' +
+        S.classes.map((c) => '<button type="button" class="f-chip' + (cur && c.id === cur.id ? ' is-on' : '') +
+            '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(c.name) +
+            '<span class="f-chip-n">' + rosterOf(c.id).length + '</span></button>').join('') +
+        '<a class="f-chip f-chip-add" href="#/classes">+ قسم</a></div>';
+}
+
 function classChips() {
     if (!S.classes.length) return '';
     const cur = currentClass();
-    return '<div class="f-chips" role="group" aria-label="اختيار الفصل">' + S.classes.map((c) =>
+    return '<div class="f-chips" role="group" aria-label="اختيار القسم">' + S.classes.map((c) =>
         '<button type="button" class="f-chip' + (cur && c.id === cur.id ? ' is-on' : '') + '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(c.name) + '</button>'
     ).join('') + '</div>';
 }
@@ -642,14 +712,15 @@ function shell() {
     if (S.booting) return '<div class="f-app"><div class="f-loading">لحظة…</div></div>';
     if (!S.user) return '<div class="f-app">' + gate() + '</div>';
     const isStudent = S.user.role === 'student';
-    return '<div class="f-app">' + topbar(isStudent) + tabs(isStudent) +
+    return '<div class="f-app">' + topbar(isStudent) + (isStudent ? '' : sectionBar()) + tabs(isStudent) +
         '<main class="f-main">' + view() + '</main>' + footer() + '</div>';
 }
 
 function topbar(isStudent) {
     const cls = currentClass();
     const st = S.students.find((s) => s.id === S.user.studentId);
-    const line = isStudent ? (st ? st.name : (cls ? cls.name : 'صفحة الطالب')) : (cls ? cls.name : 'لا يوجد فصل بعد');
+    const g = cls ? groupLine(cls) : '';
+    const line = isStudent ? (st ? st.name : (cls ? cls.name : 'صفحة الطالب')) : (cls ? cls.name + (g ? ' · ' + g : '') : 'لا يوجد قسم بعد');
     return '<div class="f-top">' +
         '<div class="f-top-ctx"><div class="f-top-brand"><strong class="f-top-name">' + esc(TEACHER.name) + '</strong>' +
         '<span class="f-tag">' + esc(TEACHER.subject) + '</span></div>' +
@@ -659,8 +730,8 @@ function topbar(isStudent) {
 }
 
 const TEACHER_TABS = [
-    ['/', 'الرئيسية'], ['/classes', 'الفصول'], ['/attendance', 'الحضور'], ['/grades', 'الدرجات'],
-    ['/skills', 'المهارات'], ['/files', 'الملفات'], ['/honor', 'الشرف']
+    ['/', 'الرئيسية'], ['/students', 'الطلاب'], ['/classes', 'الأقسام'], ['/attendance', 'الحضور'],
+    ['/grades', 'الدرجات'], ['/skills', 'المهارات'], ['/files', 'الملفات'], ['/honor', 'الشرف']
 ];
 const STUDENT_TABS = [['/me', 'صفحتي'], ['/files', 'الملفات']];
 
@@ -688,7 +759,7 @@ function gate() {
         '<h1 class="f-gate-title">فصلي</h1>' +
         '<p class="f-gate-sub">' + esc(TEACHER.name) + ' · ' + esc(TEACHER.subject) + '</p></div>' +
         '<div class="f-doors" role="group" aria-label="اختار الباب">' +
-        door('teacher', 'مدرس', 'إدارة الفصل والدرجات', iconTeacher()) +
+        door('teacher', 'مدرس', 'إدارة القسم والدرجات', iconTeacher()) +
         door('student', 'طالب', 'درجاتي وحضوري والملفات', iconStudent()) +
         '</div>' +
         (S.door ? gateForm(fb) : '<p class="f-gate-hint">اختار باب الأول.</p>') +
@@ -711,13 +782,13 @@ function gateForm(fb) {
     const picking = classDoor && S.ui.stage === 'pick' && S.ui.pickClass;
     const inner = classDoor
         ? (picking
-            ? '<div class="f-field"><span class="f-field-label">اختار اسمك من ' + esc(S.ui.pickClassName || 'الفصل') + '</span>' +
+            ? '<div class="f-field"><span class="f-field-label">اختار اسمك من ' + esc(S.ui.pickClassName || 'القسم') + '</span>' +
               '<div class="f-chips" role="group" aria-label="اختار اسمك">' + (S.ui.roster || []).map((r) =>
                   '<button type="button" class="f-chip' + (S.ui.pickStudent === r.id ? ' is-on' : '') + '" data-act="pickStudent" data-id="' + esc(r.id) + '">' + esc(r.name) + (r.claimedBy ? ' ·' : '') + '</button>'
               ).join('') + '</div></div>' +
               '<label class="f-field"><span class="f-field-label">كلمة السر</span>' +
               '<input class="f-input" dir="ltr" type="password" data-model="password" value="' + esc(S.ui.password || '') + '" placeholder="٦ حروف على الأقل"></label>' +
-              '<p class="f-hint">أول مرة بتعملها بنفسك، وبعد كده بتدخل بيها مع كود الفصل.</p>'
+              '<p class="f-hint">أول مرة بتعملها بنفسك، وبعد كده بتدخل بيها مع كود القسم.</p>'
             : '<label class="f-field"><span class="f-field-label">كود الفصل</span>' +
               '<input class="f-input f-input-code" dir="ltr" data-model="code" value="' + esc(S.ui.code || '') + '" placeholder="ABC123"></label>' +
               '<p class="f-hint">الكود ده بياخده المدرس. بعد كده بتختار اسمك وتعمل كلمة سر.</p>')
@@ -739,6 +810,7 @@ function view() {
     const isStudent = S.user.role === 'student';
     const r = S.route;
     if (isStudent) return r === '/files' ? viewFiles() : viewStudent();
+    if (r === '/students') return viewStudents();
     if (r === '/classes') return viewClasses();
     if (r === '/attendance') return viewAttendance();
     if (r === '/grades') return viewGrades();
@@ -752,7 +824,7 @@ function view() {
 /* ============================ 12. DASHBOARD =========================== */
 function viewDashboard() {
     const cls = currentClass();
-    if (!cls) return card(empty('مافيش فصول لسه. ابدأ من صفحة «الفصول».') + '<a class="f-btn f-btn-primary f-btn-inline" href="#/classes">اذهب إلى الفصول</a>');
+    if (!cls) return card(empty('مافيش أقسام لسه. ابدأ من صفحة «الأقسام».') + '<a class="f-btn f-btn-primary f-btn-inline" href="#/classes">اذهب إلى الفصول</a>');
     const roster = rosterOf(cls.id);
     const dates = attendanceDates(cls.id);
     const lastDate = dates.length ? dates[dates.length - 1] : '';
@@ -770,7 +842,7 @@ function viewDashboard() {
         stat('متوسط الدرجات', avg === null ? '—' : avg + '٪', 'كل التقييمات') +
         stat('أيام غياب', String(absences), dates.length ? 'خلال ' + dates.length + ' أيام' : '', absences > 10 ? 'warn' : '') +
         '</div>' +
-        card(sec('مهارات الفصل', weakest ? 'أضعف مهارة: ' + weakest.short : '') +
+        card(sec('مهارات القسم', weakest ? 'أضعف مهارة: ' + weakest.short : '') +
             (roster.length ? skillBars(skillAvgs) : empty('ضيف طلاب الأول.')) +
             '<a class="f-link" href="#/skills">عدّل مهارات الطلاب</a>') +
         card(sec('نسبة الحضور اليومية', chart.length ? 'آخر ' + chart.length + ' أيام دراسية' : '') +
@@ -778,85 +850,135 @@ function viewDashboard() {
                 const dd = fromIso(d);
                 return { label: DAYS[dd.getDay()].replace('ال', ''), value: dayRate(cls.id, d), title: longDate(dd) };
             })) : empty('مافيش تسجيل حضور لسه.'))) +
-        card(sec('أوائل الفصل', roster.length ? roster.length + ' طالب' : '') +
+        card(sec('أوائل القسم', roster.length ? roster.length + ' طالب' : '') +
             (ranks.length ? '<ul class="f-list">' + ranks.slice(0, 3).map((r, i) =>
                 '<li class="f-row">' + medal(i + 1) + '<span class="f-row-name">' + esc(r.student.name) + '</span>' +
                 '<span class="f-row-meta">' + (r.average === null ? '—' : r.average + '٪') + '</span>' +
                 '<span class="f-score">' + r.score + '</span></li>').join('') + '</ul>' : empty('ضيف طلاب الأول.')) +
             '<a class="f-link" href="#/honor">الترتيب الكامل</a>') +
-        '<div class="f-actions"><a class="f-btn f-btn-primary f-btn-inline" href="#/attendance">سجّل حضور النهاردة</a>' +
+        '<div class="f-actions"><a class="f-btn f-btn-primary f-btn-inline" href="#/students">إضافة طالب</a>' +
+        '<a class="f-btn f-btn-quiet f-btn-inline" href="#/attendance">سجّل حضور النهاردة</a>' +
         '<a class="f-btn f-btn-quiet f-btn-inline" href="#/grades">ادخل درجات</a></div>';
 }
 
 /* ============================= 13. CLASSES ============================ */
+/* صفحة الأقسام: تضيف قسم، تمسح قسم، وتدخل على طلاب أي قسم */
 function viewClasses() {
     const cls = currentClass();
-    const roster = cls ? rosterOf(cls.id) : [];
     const ui = S.ui;
-    const fb = Api.mode === 'firebase';
 
     const list = S.classes.length
         ? '<ul class="f-list f-list-gap">' + S.classes.map((c) => {
             const n = rosterOf(c.id).length;
+            const g = groupLine(c);
             const actions = ui.confirmClass === c.id
                 ? btn('أكيد، امسح', 'removeClass', { id: c.id }, 'danger', true) + btn('رجوع', 'cancelConfirm', null, 'quiet', true)
-                : btn('اختار', 'pickClass', { id: c.id }, 'quiet', true) + btn('امسح', 'askRemoveClass', { id: c.id }, 'quiet', true);
+                : btn('تعديل', 'editClass', { id: c.id }, 'quiet', true) + btn('طلابه', 'openStudents', { id: c.id }, 'quiet', true) + btn('امسح', 'askRemoveClass', { id: c.id }, 'quiet', true);
             return '<li class="f-row f-row-class"><div class="f-row-main"><span class="f-row-name">' + esc(c.name) +
                 (cls && c.id === cls.id ? '<span class="f-now">الحالي</span>' : '') + '</span>' +
-                '<span class="f-row-sub">' + esc(c.subject) + ' · ' + n + ' طالب · كود الفصل <bdi dir="ltr">' + esc(c.code || '—') + '</bdi></span></div>' +
+                '<span class="f-row-sub">' + (g ? '<b>' + esc(g) + '</b> · ' : '') + esc(c.subject) + ' · ' + n + ' طالب · كود القسم <bdi dir="ltr">' + esc(c.code || '—') + '</bdi></span></div>' +
                 '<span class="f-row-actions">' + actions + '</span></li>';
         }).join('') + '</ul>'
-        : empty('مافيش فصول. ضيف أول فصل من تحت.');
+        : empty('مافيش أقسام. ضيف أول قسم من تحت.');
 
-    const students = cls ? (roster.length
-        ? '<ul class="f-list">' + roster.map((st) => {
-            const att = studentAttendance(st);
-            const avg = studentAverage(st);
-            const del = ui.confirmStudent === st.id
-                ? btn('أكيد', 'removeStudent', { id: st.id }, 'danger', true) + btn('رجوع', 'cancelConfirm', null, 'quiet', true)
-                : btn('امسح', 'askRemoveStudent', { id: st.id }, 'quiet', true);
-            return '<li class="f-row"><span class="f-avatar">' + esc(st.name.charAt(0)) + '</span>' +
-                '<div class="f-row-main"><span class="f-row-name">' + esc(st.name) + '</span>' +
-                '<span class="f-row-sub">حضور ' + att.rate + '٪ · متوسط ' + (avg === null ? '—' : avg + '٪') + '</span></div>' +
-                '<span class="f-row-actions">' + del + '</span></li>';
-        }).join('') + '</ul>'
-        : empty('مافيش طلاب في الفصل ده.')) : '';
-
-    const loginFields = fb
-        ? '<p class="f-hint">مش محتاج تعمل حساب لكل طالب بإيدك. الطالب بيدخل بكود الفصل، بيختار اسمه من القايمة، وبيعمل كلمة سر لنفسه أول مرة. انت بتضيف الاسم بس.</p>'
-        : '';
-
-    return card(sec('فصولك', S.classes.length ? S.classes.length + ' فصل' : '') + list) +
-        card(sec('ضيف فصل جديد') +
-            '<form class="f-form" data-submit="addClass">' +
-            '<label class="f-field"><span class="f-field-label">اسم الفصل</span>' +
-            '<input class="f-input" data-model="clsName" value="' + esc(ui.clsName || '') + '" placeholder="مثال: الصف الثالث الثانوي — ج"></label>' +
-            '<div class="f-form-row"><label class="f-field"><span class="f-field-label">المادة</span>' +
-            '<input class="f-input" data-model="clsSubject" value="' + esc(ui.clsSubject || '') + '" placeholder="لغة عربية"></label>' +
-            '<label class="f-field"><span class="f-field-label">المرحلة</span>' +
-            '<input class="f-input" data-model="clsStage" value="' + esc(ui.clsStage || '') + '" placeholder="ثانوي"></label></div>' +
-            '<button type="button" data-act="submit" class="f-btn f-btn-primary">أضف الفصل</button></form>') +
-        (cls ? card(sec('طلاب ' + cls.name, roster.length + ' طالب') + students +
-            '<form class="f-form f-form-top" data-submit="addStudent">' +
-            '<label class="f-field"><span class="f-field-label">اسم الطالب</span>' +
-            '<input class="f-input" data-model="stuName" value="' + esc(ui.stuName || '') + '" placeholder="اسم الطالب"></label>' +
-            '<label class="f-field"><span class="f-field-label">تليفون ولي الأمر</span>' +
-            '<input class="f-input" dir="ltr" inputmode="tel" data-model="stuPhone" value="' + esc(ui.stuPhone || '') + '" placeholder="01012345678"></label>' +
-            loginFields +
-            '<button type="button" data-act="submit" class="f-btn f-btn-primary">أضف الطالب</button></form>' +
-            (ui.acctMsg ? '<p class="' + (ui.acctErr ? 'f-err' : 'f-ok') + '">' + esc(ui.acctMsg) + '</p>' : '')) : '') +
+    return card(sec('أقسامك', S.classes.length ? S.classes.length + ' قسم · كل قسم فيه طلابه وحضوره ودرجاته وملفاته' : '') + list) +
+        (ui.editClassId ? classForm(true) : classForm(false)) +
         card(sec('ابدأ من الأول') +
-            '<p class="f-p">' + 'لو مش محتاج اللي في النظام، امسح كل حاجة وابدأ من الأول. اللي هتمسحه مابيرجعش.' + '</p>' +
+            '<p class="f-p">لو مش محتاج اللي في النظام، امسح كل حاجة وابدأ من الأول. اللي هتمسحه مابيرجعش.</p>' +
             (ui.confirmClear
                 ? btn('أكيد، امسح كل حاجة', 'resetAll', null, 'danger') + ' ' + btn('رجوع', 'cancelConfirm', null, 'quiet')
                 : btn('امسح كل البيانات', 'askReset', null, 'quiet')));
 }
+
+/* فورم القسم: بيستخدم للجديد وللتعديل — نفس الحقول */
+function classForm(editing) {
+    const ui = S.ui;
+    const days = Array.isArray(ui.clsDays) ? ui.clsDays : [];
+    const title = editing ? 'تعديل القسم' : 'ضيف قسم جديد';
+    const hint = editing ? 'غيّر الاسم أو الأيام أو الميعاد، وانت حر تعدل وقت ما تحب.' : '';
+    const dayButtons = DAYS.map((d, i) =>
+        '<button type="button" class="f-chip' + (days.indexOf(i) >= 0 ? ' is-on' : '') + '" data-act="toggleDay" data-day="' + i + '">' + d + '</button>'
+    ).join('');
+    return card(sec(title, hint) +
+        '<form class="f-form" data-submit="' + (editing ? 'saveClass' : 'addClass') + '">' +
+        '<label class="f-field"><span class="f-field-label">اسم القسم</span>' +
+        '<input class="f-input" data-model="clsName" value="' + esc(ui.clsName || '') + '" placeholder="مثال: مجموعة الخميس"></label>' +
+        '<div class="f-field"><span class="f-field-label">أيام المجموعة</span>' +
+        '<div class="f-chips" role="group" aria-label="أيام المجموعة">' + dayButtons + '</div>' +
+        '<span class="f-hint">دوس على اليوم أو الأيام اللي المجموعة بتجتمع فيها. ينفع أكتر من يوم.</span></div>' +
+        '<label class="f-field"><span class="f-field-label">ميعاد المجموعة</span>' +
+        '<input class="f-input" type="time" dir="ltr" data-model="clsTime" value="' + esc(ui.clsTime || '') + '"></label>' +
+        '<div class="f-form-row"><label class="f-field"><span class="f-field-label">المادة</span>' +
+        '<input class="f-input" data-model="clsSubject" value="' + esc(ui.clsSubject || '') + '" placeholder="لغة عربية"></label>' +
+        '<label class="f-field"><span class="f-field-label">المرحلة</span>' +
+        '<input class="f-input" data-model="clsStage" value="' + esc(ui.clsStage || '') + '" placeholder="ثانوي"></label></div>' +
+        '<div class="f-stu-actions">' +
+        '<button type="button" data-act="submit" class="f-btn f-btn-primary">' + (editing ? 'حفظ التعديلات' : 'أضف القسم') + '</button>' +
+        (editing ? btn('إلغاء', 'cancelEditClass', null, 'quiet') : '') + '</div></form>');
+}
+
+/* ============================ 13b. STUDENTS =========================== */
+/* صفحة الطلاب: زرار «إضافة طالب»، القايمة، وتقرير كل طالب */
+function viewStudents() {
+    const cls = currentClass();
+    if (!cls) return card(empty('مافيش أقسام لسه. ابدأ من صفحة «الأقسام».') +
+        '<a class="f-btn f-btn-primary f-btn-inline" href="#/classes">اذهب إلى الأقسام</a>');
+    const roster = rosterOf(cls.id);
+    const ui = S.ui;
+    const open = ui.addStudentOpen === true;
+    const editing = ui.editStudentId ? roster.find((x) => x.id === ui.editStudentId) : null;
+
+    const editForm = editing
+        ? '<form class="f-form f-form-top" data-submit="saveStudent">' +
+          '<p class="f-hint">تعديل بيانات ' + esc(editing.name) + '</p>' +
+          '<label class="f-field"><span class="f-field-label">اسم الطالب</span>' +
+          '<input class="f-input" data-model="stuName" value="' + esc(ui.stuName || '') + '"></label>' +
+          '<label class="f-field"><span class="f-field-label">تليفون ولي الأمر</span>' +
+          '<input class="f-input" dir="ltr" inputmode="tel" data-model="stuPhone" value="' + esc(ui.stuPhone || '') + '" placeholder="01012345678"></label>' +
+          '<div class="f-stu-actions">' +
+          '<button type="button" data-act="submit" class="f-btn f-btn-primary">حفظ التعديل</button>' +
+          btn('إلغاء', 'cancelEditStudent', null, 'quiet') + '</div></form>'
+        : '';
+
+    const form = open
+        ? '<form class="f-form f-form-top" data-submit="addStudent">' +
+          '<label class="f-field"><span class="f-field-label">اسم الطالب</span>' +
+          '<input class="f-input" data-model="stuName" value="' + esc(ui.stuName || '') + '" placeholder="اسم الطالب"></label>' +
+          '<label class="f-field"><span class="f-field-label">تليفون ولي الأمر</span>' +
+          '<input class="f-input" dir="ltr" inputmode="tel" data-model="stuPhone" value="' + esc(ui.stuPhone || '') + '" placeholder="01012345678"></label>' +
+          '<p class="f-hint">مش محتاج تعمل حساب لكل طالب بإيدك. الطالب بيدخل بكود القسم، بيختار اسمه من القايمة، وبيعمل كلمة سر لنفسه أول مرة. انت بتضيف الاسم بس.</p>' +
+          '<div class="f-stu-actions">' +
+          '<button type="button" data-act="submit" class="f-btn f-btn-primary">حفظ الطالب</button>' +
+          btn('إلغاء', 'toggleAddStudent', null, 'quiet') + '</div></form>'
+        : '';
+
+    const list = roster.length
+        ? '<ul class="f-list">' + roster.map((st) => {
+            const att = studentAttendance(st);
+            const avg = studentAverage(st);
+            const del = ui.confirmStudent === st.id
+                ? btn('أكيد، امسح', 'removeStudent', { id: st.id }, 'danger', true) + btn('رجوع', 'cancelConfirm', null, 'quiet', true)
+                : btn('امسح', 'askRemoveStudent', { id: st.id }, 'quiet', true);
+            return '<li class="f-row"><span class="f-avatar">' + esc(st.name.charAt(0)) + '</span>' +
+                '<div class="f-row-main"><span class="f-row-name">' + esc(st.name) + '</span>' +
+                '<span class="f-row-sub">حضور ' + att.rate + '٪ · متوسط ' + (avg === null ? '—' : avg + '٪') + '</span></div>' +
+                '<span class="f-stu-actions">' + btn('تقريره', 'openReport', { id: st.id }, 'quiet', true) +
+                btn('تعديل', 'editStudent', { id: st.id }, 'quiet', true) + del + '</span></li>';
+        }).join('') + '</ul>'
+        : empty('مافيش طلاب في القسم ده. دوس «إضافة طالب» واكتب الاسم.');
+
+    return card(sec('طلاب ' + cls.name, roster.length + ' طالب') +
+        '<button type="button" class="f-add-btn" data-act="toggleAddStudent">' + (open ? 'إلغاء الإضافة' : 'إضافة طالب') + '</button>' +
+        editForm + form + list +
+        (ui.acctMsg ? '<p class="' + (ui.acctErr ? 'f-err' : 'f-ok') + '">' + esc(ui.acctMsg) + '</p>' : ''));
+}
+
 /* ============================ 14. ATTENDANCE ========================== */
 function viewAttendance() {
     const cls = currentClass();
-    if (!cls) return card(empty('ضيف فصل الأول من صفحة «الفصول».'));
+    if (!cls) return card(empty('ضيف قسم الأول من صفحة «الأقسام».'));
     const roster = rosterOf(cls.id);
-    const date = S.ui.date || todayIso();
+    const date = S.ui.date || dateForClass(cls);
     const marks = {};
     roster.forEach((st) => { marks[st.id] = (st.attendance || {})[date]; });
     const marked = roster.filter((st) => marks[st.id]).length;
@@ -865,13 +987,20 @@ function viewAttendance() {
     const late = roster.filter((st) => marks[st.id] === 'l').length;
     const dd = fromIso(date);
 
-    return classChips() + card(sec('تسجيل الحضور', longDate(dd)) +
+    return card(sec('تسجيل الحضور', longDate(dd)) +
         '<div class="f-form-row">' +
         '<label class="f-field"><span class="f-field-label">التاريخ</span>' +
         '<input class="f-input" type="date" dir="ltr" data-model="date" value="' + esc(date) + '"></label>' +
         '<div class="f-field"><span class="f-field-label">إجراء سريع</span>' +
         btn('الكل حاضر', 'allPresent', null, 'quiet') + '</div></div>' +
-        (isWeekend(dd) ? '<p class="f-hint">اليوم ده في الويكند (جمعة أو سبت). لو عندك حصة، سجّل عادي.</p>' : '') +
+        (classDays(cls).length
+            ? '<p class="f-hint">' + esc(cls.name) + (groupLine(cls) ? ' — ' + esc(groupLine(cls)) : '') + '. التاريخ متحدد على آخر يوم من أيام المجموعة، وغيّره لو بتسجل يوم تاني.</p>' +
+              (classDays(cls).length > 1
+                  ? '<div class="f-chips" role="group" aria-label="أيام المجموعة">' + classDays(cls).map((d) =>
+                      '<button type="button" class="f-chip' + (dd.getDay() === d ? ' is-on' : '') + '" data-act="pickDay" data-day="' + d + '">' + DAYS[d] + ' ' + shortDate(dateForDay(d)) + '</button>'
+                    ).join('') + '</div>'
+                  : '')
+            : (isWeekend(dd) ? '<p class="f-hint">اليوم ده في الويكند (جمعة أو سبت). لو عندك حصة، سجّل عادي.</p>' : '')) +
         '<p class="f-tally"><span>سجّلت <bdi>' + marked + '</bdi> من <bdi>' + roster.length + '</bdi></span>' +
         '<span class="f-tally-p">حاضر <bdi>' + present + '</bdi></span>' +
         '<span class="f-tally-a">غائب <bdi>' + absent + '</bdi></span>' +
@@ -882,7 +1011,7 @@ function viewAttendance() {
                 '<button type="button" class="f-seg-btn is-' + k + (m === k ? ' is-on' : '') + '" data-act="mark" data-id="' + esc(st.id) + '" data-mark="' + k + '" data-date="' + esc(date) + '">' + MARK_LABEL[k] + '</button>'
             ).join('');
             return '<li class="f-att"><span class="f-att-name">' + esc(st.name) + '</span><span class="f-seg">' + seg + '</span></li>';
-        }).join('') + '</ul>' : empty('مافيش طلاب في الفصل ده.')));
+        }).join('') + '</ul>' : empty('مافيش طلاب في القسم ده.')));
 }
 
 /* ============================== 15. GRADES ============================ */
@@ -894,7 +1023,7 @@ function classTitles(classId) {
 
 function viewGrades() {
     const cls = currentClass();
-    if (!cls) return card(empty('ضيف فصل الأول من صفحة «الفصول».'));
+    if (!cls) return card(empty('ضيف قسم الأول من صفحة «الأقسام».'));
     const roster = rosterOf(cls.id);
     const titles = classTitles(cls.id);
     const picked = S.ui.title && titles.some((t) => t.title === S.ui.title) ? S.ui.title : (titles[0] ? titles[0].title : '');
@@ -914,7 +1043,7 @@ function viewGrades() {
             '<span class="f-grade-max">من ' + max + '</span></span></li>';
     }).join('') + '</ul>' + '<p class="f-tally"><span>متوسط التقييم ده <bdi>' + (avg === null ? '—' : avg + '٪') + '</bdi></span></p>' : '';
 
-    return classChips() + card(sec('الدرجات', picked ? 'من ' + max : '') + chips + rows) +
+    return card(sec('الدرجات', picked ? 'من ' + max : '') + chips + rows) +
         card(sec('ضيف تقييم') + '<form class="f-form-row" data-submit="addAssessment">' +
             '<label class="f-field"><span class="f-field-label">اسم التقييم</span>' +
             '<input class="f-input" data-model="newTitle" value="' + esc(S.ui.newTitle || '') + '" placeholder="امتحان النحو"></label>' +
@@ -926,7 +1055,7 @@ function viewGrades() {
 /* ============================== 16. SKILLS ============================ */
 function viewSkills() {
     const cls = currentClass();
-    if (!cls) return card(empty('ضيف فصل الأول من صفحة «الفصول».'));
+    if (!cls) return card(empty('ضيف قسم الأول من صفحة «الأقسام».'));
     const roster = rosterOf(cls.id);
     const student = roster.find((s) => s.id === S.ui.skillStudent) || roster[0];
     const avgs = classSkillAverages(cls.id);
@@ -946,7 +1075,7 @@ function viewSkills() {
     }).join('') + '</ul>' + '<p class="f-hint">١ ضعيف · ٢ مقبول · ٣ جيد · ٤ جيد جداً · ٥ ممتاز</p>' : empty('ضيف طلاب الأول.');
 
     return classChips() +
-        card(sec('مهارات اللغة', 'متوسط الفصل') + (roster.length ? skillBars(avgs) : empty('ضيف طلاب الأول.')) +
+        card(sec('مهارات اللغة', 'متوسط القسم') + (roster.length ? skillBars(avgs) : empty('ضيف طلاب الأول.')) +
             '<p class="f-hint">المهارات دي بتدخل في ترتيب لوحة الشرف (٢٥٪) وبتظهر في تقرير ولي الأمر.</p>') +
         card(sec('مهارات الطالب', 'اختار الطالب') + picker + rows);
 }
@@ -968,7 +1097,7 @@ function viewFiles() {
             '<span class="f-row-sub">' + esc(m.kind) + '</span></span>' +
             '<a class="f-btn f-btn-primary f-btn-sm f-btn-inline" href="' + esc(m.url) + '" target="_blank" rel="noreferrer">افتح</a>' +
             (isTeacher ? '<span class="f-row-actions">' + del + '</span>' : '') + '</li>';
-    }).join('') + '</ul>' : empty(isTeacher ? 'مافيش ملفات لسه. ضيف أول واحد من تحت.' : 'المدرس لسه ماضافش ملفات للفصل ده.');
+    }).join('') + '</ul>' : empty(isTeacher ? 'مافيش ملفات لسه. ضيف أول واحد من تحت.' : 'المدرس لسه ماضافش ملفات للقسم ده.');
 
     const upload = isTeacher ? card(sec('ارفع ملف') +
         '<p class="f-p">' + (Api.mode === 'firebase'
@@ -995,18 +1124,18 @@ function viewFiles() {
         '<input class="f-input" dir="ltr" data-model="linkUrl" value="' + esc(ui.linkUrl || '') + '" placeholder="https://drive.google.com/..."></label>' +
         '<button type="button" data-act="submit" class="f-btn f-btn-quiet">أضف اللينك</button></form>') : '';
 
-    return (isTeacher ? classChips() : '') +
+    return (isTeacher ? '' : '') +
         card(sec('ملفات ' + cls.name, list.length ? list.length + ' ملف' : '') + rows) + upload + linkAdd;
 }
 
 /* =============================== 18. HONOR ============================ */
 function viewHonor() {
     const cls = currentClass();
-    if (!cls) return card(empty('ضيف فصل الأول من صفحة «الفصول».'));
+    if (!cls) return card(empty('ضيف قسم الأول من صفحة «الأقسام».'));
     const ranks = ranking(cls.id);
-    if (!ranks.length) return classChips() + card(sec('لوحة الشرف') + empty('ضيف طلاب ودرجات الأول.'));
+    if (!ranks.length) return card(sec('لوحة الشرف') + empty('ضيف طلاب ودرجات الأول.'));
 
-    return classChips() + card(sec('لوحة الشرف', 'درجات ٥٠٪ + حضور ٢٥٪ + مهارات ٢٥٪') +
+    return card(sec('لوحة الشرف', 'درجات ٥٠٪ + حضور ٢٥٪ + مهارات ٢٥٪') +
         '<div class="f-podium">' + ranks.slice(0, 3).map((r, i) =>
             '<div class="f-podium-item is-' + (i + 1) + '">' + medal(i + 1) +
             '<span class="f-podium-name">' + esc(r.student.name) + '</span>' +
@@ -1027,7 +1156,7 @@ function reportText(student, cls) {
     const sk = student.skills || {};
     const lines = [
         'تقرير الطالب: ' + student.name,
-        'الفصل: ' + cls.name + ' — ' + cls.subject,
+        'القسم: ' + cls.name + ' — ' + cls.subject,
         'المدرس: ' + TEACHER.name,
         '',
         'الحضور: ' + att.present + ' من ' + att.marked + ' يوم (' + att.rate + '٪)',
@@ -1037,7 +1166,7 @@ function reportText(student, cls) {
     ];
     mine.forEach((g) => lines.push('• ' + g.title + ': ' + g.score + ' من ' + g.max + ' (' + Math.round(gradePct(g)) + '٪)'));
     if (avg !== null) lines.push('المتوسط: ' + avg + '٪');
-    if (place > 0) lines.push('الترتيب في الفصل: ' + place + ' من ' + ranks.length);
+    if (place > 0) lines.push('الترتيب في القسم: ' + place + ' من ' + ranks.length);
     const levels = SKILLS.filter((k) => sk[k.key]);
     if (levels.length) {
         lines.push('');
@@ -1050,10 +1179,10 @@ function reportText(student, cls) {
 
 function viewReport() {
     const cls = currentClass();
-    if (!cls) return card(empty('ضيف فصل الأول من صفحة «الفصول».'));
+    if (!cls) return card(empty('ضيف قسم الأول من صفحة «الأقسام».'));
     const roster = rosterOf(cls.id);
     const student = roster.find((s) => s.id === S.ui.reportStudent) || roster[0];
-    if (!student) return card(empty('ضيف طلاب الأول من صفحة «الفصول».'));
+    if (!student) return card(empty('ضيف طلاب الأول من صفحة «الطلاب».'));
 
     const att = studentAttendance(student);
     const mine = gradesOf(student);
@@ -1067,7 +1196,7 @@ function viewReport() {
         '<button type="button" class="f-chip' + (st.id === student.id ? ' is-on' : '') + '" data-act="pickReportStudent" data-id="' + esc(st.id) + '">' + esc(st.name) + '</button>'
     ).join('') + '</div>';
 
-    return classChips() + card(sec('اختار الطالب', roster.length + ' طالب') + picker) +
+    return card(sec('اختار الطالب', roster.length + ' طالب') + picker) +
         card('<div class="f-sheet-head"><div><span class="f-sheet-kicker">تقرير ولي الأمر · ' + esc(TEACHER.name) + '</span>' +
             '<h2 class="f-sheet-name">' + esc(student.name) + '</h2>' +
             '<span class="f-sheet-sub">' + esc(cls.name) + ' · ' + esc(cls.subject) + '</span></div>' +
@@ -1097,13 +1226,13 @@ function viewStudent() {
     const cls = currentClass();
     const student = S.students.find((s) => s.id === S.user.studentId && (!S.user.classId || s.classId === S.user.classId));
     if (!student) {
-        if (S.user.studentId) return card(empty('حسابك مش مربوط بطالب في الفصل. كلّم المدرس.'));
-        return card(sec('مين أنت؟', 'من قايمة فصلك') +
-            '<div class="f-chips" role="group" aria-label="اختيار الفصل">' + S.classes.map((c) =>
+        if (S.user.studentId) return card(empty('حسابك مش مربوط بطالب في القسم. كلّم المدرس.'));
+        return card(sec('مين أنت؟', 'من قايمة قسمك') +
+            '<div class="f-chips" role="group" aria-label="اختيار القسم">' + S.classes.map((c) =>
                 '<button type="button" class="f-chip' + (c.id === S.classId ? ' is-on' : '') + '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(c.name) + '</button>').join('') + '</div>' +
             (rosterOf(S.classId).length ? '<div class="f-chips" role="group" aria-label="اختيار الطالب">' + rosterOf(S.classId).map((st) =>
                 '<button type="button" class="f-chip" data-act="pickMe" data-id="' + esc(st.id) + '">' + esc(st.name) + '</button>').join('') + '</div>'
-                : empty('مافيش طلاب في الفصل ده.')));
+                : empty('مافيش طلاب في القسم ده.')));
     }
 
     const myClass = S.classes.find((c) => c.id === student.classId) || cls;
@@ -1141,7 +1270,7 @@ function viewStudent() {
                     '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span></li>';
             }).join('') + '</ul>'
             : empty('مافيش تسجيل لسه.'))) +
-        card(sec('مذكرات وملفات الفصل', files.length ? files.length + ' ملف' : '') + (files.length
+        card(sec('مذكرات وملفات القسم', files.length ? files.length + ' ملف' : '') + (files.length
             ? '<ul class="f-list">' + files.map((m) =>
                 '<li class="f-file"><span class="f-file-icon">PDF</span><span class="f-row-main"><span class="f-row-name">' + esc(m.title) + '</span>' +
                 '<span class="f-row-sub">' + esc(m.kind) + '</span></span>' +
@@ -1208,7 +1337,39 @@ document.addEventListener('click', (ev) => {
         return;
     }
     if (act === 'pickStudent') { ui.pickStudent = id; render(); return; }
-    if (act === 'pickClass') { S.classId = id; savePrefs(); render(); return; }
+    if (act === 'pickClass') { S.classId = id; S.ui.date = ''; savePrefs(); render(); return; }
+    if (act === 'openStudents') { S.classId = id; savePrefs(); S.route = '/students'; location.hash = '#/students'; render(); return; }
+    if (act === 'toggleAddStudent') { ui.addStudentOpen = !ui.addStudentOpen; ui.editStudentId = ''; render(); return; }
+    if (act === 'toggleDay') {
+        const d = Number(el.getAttribute('data-day'));
+        const cur = Array.isArray(ui.clsDays) ? ui.clsDays.slice() : [];
+        const at = cur.indexOf(d);
+        if (at >= 0) cur.splice(at, 1); else cur.push(d);
+        ui.clsDays = cur.sort((a, b) => a - b);
+        render(); return;
+    }
+    if (act === 'editClass') {
+        const c = S.classes.find((x) => x.id === id);
+        if (!c) return;
+        ui.editClassId = id; ui.clsName = c.name || ''; ui.clsDays = classDays(c);
+        ui.clsTime = c.time || ''; ui.clsSubject = c.subject || ''; ui.clsStage = c.stage || '';
+        S.route = '/classes'; location.hash = '#/classes'; render(); return;
+    }
+    if (act === 'cancelEditClass') {
+        ui.editClassId = ''; ui.clsName = ''; ui.clsDays = []; ui.clsTime = ''; ui.clsSubject = ''; ui.clsStage = '';
+        render(); return;
+    }
+    if (act === 'editStudent') {
+        const st = S.students.find((x) => x.id === id);
+        if (!st) return;
+        ui.editStudentId = id; ui.stuName = st.name || ''; ui.stuPhone = st.phone || '';
+        ui.addStudentOpen = false; render(); return;
+    }
+    if (act === 'cancelEditStudent') {
+        ui.editStudentId = ''; ui.stuName = ''; ui.stuPhone = ''; render(); return;
+    }
+    if (act === 'pickDay') { S.ui.date = dateForDay(Number(el.getAttribute('data-day'))); render(); return; }
+    if (act === 'openReport') { ui.reportStudent = id; S.route = '/report'; location.hash = '#/report'; render(); return; }
     if (act === 'pickMe') { if (S.user) S.user.studentId = id; S.studentId = id; savePrefs(); render(); return; }
     if (act === 'pickSkillStudent') { ui.skillStudent = id; render(); return; }
     if (act === 'pickReportStudent') { ui.reportStudent = id; render(); return; }
@@ -1291,6 +1452,8 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('change', (ev) => {
     const el = ev.target;
     const cls = currentClass();
+    const modelEl = el.closest ? el.closest('[data-model]') : null;
+    if (modelEl && el.tagName === 'SELECT') { S.ui[modelEl.getAttribute('data-model')] = el.value; return; }
     if (el.matches('[data-act="score"]')) {
         if (!cls) return;
         const title = el.getAttribute('data-title');
@@ -1322,7 +1485,7 @@ function runSubmit(kind) {
             let profile;
             if (Api.mode === 'firebase' && S.door === 'student' && ui.stage !== 'pick') {
                 const cls = await Api.classByCode(ui.code);
-                if (!cls) throw new Error('كود الفصل غلط. خد الكود من المدرس.');
+                if (!cls) throw new Error('كود القسم غلط. خد الكود من المدرس.');
                 ui.pickClass = cls.id;
                 ui.pickClassName = cls.name;
                 ui.roster = await Api.roster(cls.id);
@@ -1360,18 +1523,53 @@ function runSubmit(kind) {
 
     if (kind === 'addClass') {
         const name = String(ui.clsName || '').trim();
-        if (!name) { S.err = 'اكتب اسم الفصل.'; render(); return; }
+        if (!name) { S.err = 'اكتب اسم القسم.'; render(); return; }
         guard(async () => {
             const code = randomCode();
+            const days = (Array.isArray(ui.clsDays) ? ui.clsDays : []).slice().sort((a, b) => a - b);
             const rec = { id: Api.mode === 'firebase' ? code : uid('c'), name, subject: String(ui.clsSubject || '').trim() || TEACHER.subject, stage: String(ui.clsStage || '').trim() || 'ثانوي', code: code, roster: {} };
+            if (days.length) rec.days = days;
+            if (ui.clsTime) rec.time = String(ui.clsTime);
             await Api.addClass(rec);
             S.classId = rec.id;
-            ui.clsName = ''; ui.clsSubject = ''; ui.clsStage = '';
+            ui.clsName = ''; ui.clsSubject = ''; ui.clsStage = ''; ui.clsDays = []; ui.clsTime = '';
             await refresh();
         });
         return;
     }
 
+    if (kind === 'saveClass') {
+        const id = ui.editClassId;
+        if (!id) return;
+        const name = String(ui.clsName || '').trim();
+        if (!name) { S.err = 'اكتب اسم القسم.'; render(); return; }
+        guard(async () => {
+            const days = (Array.isArray(ui.clsDays) ? ui.clsDays : []).slice().sort((a, b) => a - b);
+            await Api.updateClass(id, {
+                name: name,
+                days: days,
+                time: String(ui.clsTime || ''),
+                subject: String(ui.clsSubject || '').trim() || TEACHER.subject,
+                stage: String(ui.clsStage || '').trim() || 'ثانوي'
+            });
+            ui.editClassId = ''; ui.clsName = ''; ui.clsDays = []; ui.clsTime = ''; ui.clsSubject = ''; ui.clsStage = '';
+            ui.date = '';
+            await refresh();
+        });
+        return;
+    }
+    if (kind === 'saveStudent') {
+        const id = ui.editStudentId;
+        if (!id || !cls) return;
+        const name = String(ui.stuName || '').trim();
+        if (!name) { S.err = 'اكتب اسم الطالب.'; render(); return; }
+        guard(async () => {
+            await Api.updateStudent(cls.id, id, { name: name, phone: String(ui.stuPhone || '').trim() });
+            ui.editStudentId = ''; ui.stuName = ''; ui.stuPhone = '';
+            await refresh();
+        });
+        return;
+    }
     if (kind === 'addStudent') {
         const name = String(ui.stuName || '').trim();
         if (!cls) return;
@@ -1380,7 +1578,7 @@ function runSubmit(kind) {
             const rec = { name, phone: String(ui.stuPhone || '').trim(), note: '', skills: {}, attendance: {}, grades: {} };
             rec.id = Api.mode === 'firebase' ? uid('s') : uid('s');
             await Api.addStudent(cls.id, rec);
-            ui.stuName = ''; ui.stuPhone = '';
+            ui.stuName = ''; ui.stuPhone = ''; ui.addStudentOpen = false;
             await refresh();
         });
         return;
@@ -1449,7 +1647,23 @@ document.addEventListener('keydown', (ev) => {
 window.addEventListener('hashchange', () => { setRoute(); render(); });
 
 /* =============================== 22. BOOT ============================= */
+function injectStyles() {
+    if (document.getElementById('f-extra-css')) return;
+    const el = document.createElement('style');
+    el.id = 'f-extra-css';
+    el.textContent = [
+        '.f-chips-bar{margin:0 0 10px;flex-wrap:wrap;gap:6px}',
+        '.f-chip-n{display:inline-block;margin-inline-start:6px;min-width:17px;padding:0 5px;border-radius:9px;background:rgba(37,99,235,.14);font-size:11px;line-height:17px;text-align:center}',
+        '.f-chip-add{text-decoration:none;border-style:dashed;color:#2563eb}',
+        '.f-add-btn{display:block;width:100%;margin:0 0 12px;padding:14px;border:0;border-radius:12px;background:#2563eb;color:#fff;font:inherit;font-size:17px;font-weight:700;cursor:pointer}',
+        '.f-add-btn:hover{background:#1d4ed8}',
+        '.f-stu-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}'
+    ].join('');
+    document.head.appendChild(el);
+}
+
 async function boot() {
+    injectStyles();
     loadPrefs();
     setRoute();
     try {
