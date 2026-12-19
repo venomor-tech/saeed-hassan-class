@@ -1096,7 +1096,11 @@ function dateForDay(dow) {
 }
 
 function currentClass() { return S.classes.find((c) => c.id === S.classId) || S.classes[0] || null; }
-function rosterOf(classId) { return S.students.filter((s) => s.classId === classId); }
+/* ترتيب ثابت: القايمة بتتقرأ بالاسم، فالطلبة مايتبدلوش مكانهم بين حفظ وتاني */
+function rosterOf(classId) {
+    return S.students.filter((s) => s.classId === classId)
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+}
 /* الجمهور: الكل، أو الكل ما عدا ناس، أو ناس بعينهم بس */
 function visibleTo(aud, studentId) {
     if (!aud || !aud.mode || aud.mode === 'all') return true;
@@ -1202,16 +1206,21 @@ function sectionBar() {
     const cur = currentClass();
     return '<div class="f-chips f-chips-bar" role="group" aria-label="اختيار القسم">' +
         S.classes.map((c) => '<button type="button" class="f-chip' + (cur && c.id === cur.id ? ' is-on' : '') +
-            '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(c.name) +
+            '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(className(c)) +
             '<span class="f-chip-n">' + rosterOf(c.id).length + '</span></button>').join('') +
         '<a class="f-chip f-chip-add" href="#/classes">+ قسم</a></div>';
+}
+
+function className(c) {
+    const n = c ? String(c.name || '').trim() : '';
+    return n || 'قسم بدون اسم';
 }
 
 function classChips() {
     if (!S.classes.length) return '';
     const cur = currentClass();
     return '<div class="f-chips" role="group" aria-label="اختيار القسم">' + S.classes.map((c) =>
-        '<button type="button" class="f-chip' + (cur && c.id === cur.id ? ' is-on' : '') + '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(c.name) + '</button>'
+        '<button type="button" class="f-chip' + (cur && c.id === cur.id ? ' is-on' : '') + '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(className(c)) + '</button>'
     ).join('') + '</div>';
 }
 
@@ -1257,7 +1266,7 @@ function topbar(isStudent) {
     const cls = currentClass();
     const st = S.students.find((s) => s.id === S.user.studentId);
     const g = cls ? groupLine(cls) : '';
-    const line = isStudent ? (st ? st.name : (cls ? cls.name : 'صفحة الطالب')) : (cls ? cls.name + (g ? ' · ' + g : '') : 'لا يوجد قسم بعد');
+    const line = isStudent ? (st ? st.name : (cls ? className(cls) : 'صفحة الطالب')) : (cls ? className(cls) + (g ? ' · ' + g : '') : 'لا يوجد قسم بعد');
     return '<div class="f-top">' +
         '<div class="f-top-ctx"><div class="f-top-brand">' + brandLockup() + '</div>' +
         '<span class="f-top-label">' + esc(line) + '</span></div>' +
@@ -1315,6 +1324,15 @@ function friendlyError(e) {
     }
     if (/permission|insufficient/i.test(raw) || /permission|insufficient/i.test(msg)) {
         return 'مش مسموح لك بالعملية دي. لو محتاجها كلّم المدرس يظبط صلاحيتك.';
+    }
+    if (/wrong-password|invalid-credential|invalid-login-credentials|user-not-found|invalid-email/i.test(raw) || /wrong-password|invalid-credential|user-not-found/i.test(msg)) {
+        return 'الإيميل أو كلمة السر غلط. جرّب تاني.';
+    }
+    if (/too-many-requests/i.test(raw)) {
+        return 'جرّبت كذا مرة. استنى شوية وبعدين جرّب تاني.';
+    }
+    if (/user-disabled/i.test(raw)) {
+        return 'الحساب ده مقفول. كلّم المدرس.';
     }
     if (/network|unavailable|timeout/i.test(raw) || /network|unavailable|timeout/i.test(msg)) {
         return 'النت فصل. جرّب تاني بعد لحظة.';
@@ -1477,7 +1495,10 @@ function viewHome() {
             '<div class="f-stu-actions"><a class="f-btn f-btn-primary f-btn-inline" href="#/classes">ضيف قسم</a></div>');
     }
     const roster = rosterOf(cls.id);
-    const today = S.ui.date || dateForClass(cls);
+    const today = todayIso();
+    const days = classDays(cls);
+    const lastIso = dateForClass(cls);
+    const offDay = days.length > 0 && lastIso !== today;
     const g = groupLine(cls);
     const canAtt = canDo('attendance');
     const canGrades = canDo('grades');
@@ -1522,10 +1543,13 @@ function viewHome() {
     }).join('') + '</ul>' : card(empty('مفيش طلاب في القسم ده لسه. ضيفهم من صفحة «الطلاب».') +
         '<a class="f-btn f-btn-primary f-btn-inline" href="#/students">ضيف طالب</a>');
 
-    return '<div class="f-home-head"><div><strong>' + esc(cls.name) + '</strong>' +
+    return '<div class="f-home-head"><div><strong>' + esc(className(cls)) + '</strong>' +
         '<span>' + esc(longDate(new Date())) + (g ? ' · ' + esc(g) : '') + '</span></div>' +
         btn('رسالة للكل', 'homeMsgOn', null, 'primary', true) + '</div>' +
-        card(sec('قايمة الطلبة', roster.length ? roster.length + ' طالب · ' + fmtIso(today) : '') + rows) +
+        (offDay ? '<div class="f-home-last">' +
+            '<span>مش يوم حصة. اللي بتسجله هنا بيتحفظ على النهاردة (' + esc(longDate(new Date())) + ').</span>' +
+            btn('آخر حصة: ' + longDate(fromIso(lastIso)), 'homeLastLesson', null, 'quiet', true) + '</div>' : '') +
+        card(sec('قايمة الطلبة', roster.length ? roster.length + ' طالب · ' + longDate(fromIso(today)) : '') + rows) +
         (roster.length
             ? '<div class="f-home-counts">' + [
                 { k: 'absent', n: absent, label: 'غايبين النهاردة' },
@@ -1549,7 +1573,7 @@ function viewHome() {
                     '<p class="f-hint">' + esc(LISTS[openList].note) + '</p>' +
                     '</div>'
                   : '') +
-              '<p class="f-hint">الحضور هنا على حصة النهاردة (' + esc(fmtIso(today)) + '). التسجيل بيتمسك لوحده.</p>'
+              '<p class="f-hint">الحضور هنا على حصة النهاردة (' + esc(longDate(fromIso(today))) + '). التسجيل بيتمسك لوحده.</p>'
             : '');
 }
 
@@ -1681,7 +1705,7 @@ function firstRunCard(cls, roster) {
         '<h2 class="f-sheet-name">خلّص قسمك قبل ما تبعت الأكواد</h2></div>' +
         btn('خبّيها', 'nudgeOff', null, 'quiet', true) + '</div>' +
         '<ul class="f-list">' +
-        step(1, done1, 'أيام وميعاد القسم', done1 ? 'متظبط' : 'القسم لسه من غير يوم أو ميعاد', done1 ? '' : btn('ظبط', 'nudgeGo', null, 'primary', true)) +
+        step(1, done1, 'أيام وميعاد القسم', done1 ? 'متظبط' : (noDays ? 'القسم لسه من غير يوم أو ميعاد' : 'ميعاد القسم لسه مش متحدد'), done1 ? '' : btn('ظبط', 'nudgeGo', null, 'primary', true)) +
         step(2, done2, 'أكواد الطلاب', done2 ? 'كل الطلاب عندهم كود' : missing.length + ' طالب من غير كود', done2 ? '' : btn('طلّع الأكواد', 'nudgeCodes', null, 'primary', true)) +
         step(3, done1 && done2, 'ابعت الأكواد', 'انسخهم وابعتهم لكل طالب', btn('انسخ الأكواد', 'nudgeCopy', null, 'quiet', true)) +
         '</ul>' +
@@ -1701,7 +1725,7 @@ function viewClasses() {
                 : (canDo('sections') ? btn('تعديل', 'editClass', { id: c.id }, 'quiet', true) + btn('مين يشوف', 'openAudience', { kind: 'class', id: c.id }, 'quiet', true) : '') +
                   btn('طلابه', 'openStudents', { id: c.id }, 'quiet', true) +
                   (canDo('delete') ? btn('امسح', 'askRemoveClass', { id: c.id }, 'quiet', true) : '');
-            return '<li class="f-row f-row-class"><div class="f-row-main"><span class="f-row-name">' + esc(c.name) +
+            return '<li class="f-row f-row-class"><div class="f-row-main"><span class="f-row-name">' + esc(className(c)) +
                 (cls && c.id === cls.id ? '<span class="f-now">الحالي</span>' : '') + '</span>' +
                 '<span class="f-row-sub">' + (g ? '<b>' + esc(g) + '</b> · ' : '') + esc(c.subject) + ' · ' + n + ' طالب · يشوفه: ' + esc(audienceLabel(c.audience, rosterOf(c.id))) +
                 (c.examPlace ? '<br>الامتحان في: ' + esc(c.examPlace) : '') +
@@ -3116,9 +3140,11 @@ document.addEventListener('click', (ev) => {
         const mdate = el.getAttribute('data-date');
         const want = el.getAttribute('data-mark');
         const mst = S.students.find((x) => x.id === id);
-        const already = mst && (mst.attendance || {})[mdate] === want;
+        const now = mst && (mst.attendance || {})[mdate];
+        /* الدوس على الحالة اللي هو عليها مايشيلهاش: التسجيل بيتغير من «امسح تسجيل اليوم» بس */
+        if (now === want) return;
         guard(async () => {
-            await Api.setMark(cls.id, id, mdate, already ? '' : want);
+            await Api.setMark(cls.id, id, mdate, want);
             await refresh();
             await syncBoard(cls.id);
         });
@@ -3247,6 +3273,13 @@ document.addEventListener('click', (ev) => {
         return;
     }
     if (act === 'homeCount') { ui.homeList = (ui.homeList === id ? '' : id); render(); return; }
+    if (act === 'homeLastLesson') {
+        const clsL = currentClass();
+        if (!clsL) return;
+        ui.date = dateForClass(clsL);
+        S.route = '/attendance'; location.hash = '#/attendance'; render();
+        return;
+    }
     if (act === 'homeMsgOn') { ui.homeMsg = true; render(); return; }
     if (act === 'homeMsgOff') { ui.homeMsg = false; render(); return; }
     if (act === 'homeGrade') {
@@ -3841,10 +3874,14 @@ function injectStyles() {
         '.f-home-head strong{display:block;font-size:17px;font-weight:800}',
         '.f-home-head span{display:block;font-size:12.5px;color:var(--f-ink3)}',
         '.f-home-list{display:block}',
-        '.f-home-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--f-line)}',
+        '.f-home-row{display:flex;align-items:center;justify-content:flex-start;gap:8px 10px;flex-wrap:wrap;padding:12px 10px;margin:0 -10px;border-bottom:1px solid var(--f-line)}',
         '.f-home-row:last-child{border-bottom:0}',
-        '.f-home-name{min-width:0;flex:1 1 40%}',
-        '.f-home-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+        '.f-home-row:nth-child(even){background:rgba(15,107,99,.05);border-radius:10px}',
+        '.f-home-name{min-width:120px;flex:0 1 auto;max-width:52%}',
+        '.f-home-last{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:var(--f-amber-soft);border:1px solid #f2dcaa;color:var(--f-amber);border-radius:12px;padding:8px 12px;margin:0 0 10px;font-size:12.5px;font-weight:600}',
+        '.f-home-last .f-btn{min-height:32px;padding:6px 10px;font-size:12.5px}',
+        '.f-home-name .f-row-name{display:block;overflow-wrap:anywhere}',
+        '.f-home-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:0 0 auto}',
         '.f-home-acts .f-btn{min-height:38px;padding:8px 12px;font-size:13.5px}',
         '.f-home-counts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:12px 0 0}',
         '.f-home-count{background:var(--f-card);border:1px solid var(--f-line);border-radius:14px;padding:12px;text-align:center}',
@@ -3860,7 +3897,8 @@ function injectStyles() {
         '.f-home-names{list-style:none;margin:0;padding:0}',
         '.f-home-names li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--f-line);font-size:14.5px;font-weight:600}',
         '.f-home-names li:last-child{border-bottom:0}',
-        '@media(max-width:430px){.f-home-row{flex-direction:column;align-items:stretch;gap:8px}.f-home-name{flex:1 1 auto}.f-home-acts{flex-wrap:nowrap;gap:5px}.f-home-acts .f-btn{padding:7px 9px;font-size:12.5px;min-height:34px;flex:0 0 auto}.f-home-acts .f-seg{margin-inline-start:0;flex:0 0 auto}.f-home-acts .f-seg-btn{padding:0 8px;font-size:12px;min-height:34px}.f-home-count{padding:10px}.f-home-count strong{font-size:20px}.f-home-count span{font-size:11px}.f-home-count-more{font-size:10px}}',
+        '@media(max-width:760px){.f-home-row{flex-direction:column;align-items:stretch;gap:8px}.f-home-name{flex:1 1 auto;max-width:100%}.f-home-acts{flex-wrap:wrap;gap:5px}.f-home-acts .f-btn{padding:7px 10px;font-size:12.5px;min-height:34px;flex:0 0 auto}.f-home-acts .f-seg{margin-inline-start:0;flex:0 0 auto}.f-home-acts .f-seg-btn{padding:0 8px;font-size:12px;min-height:34px}}',
+        '@media(max-width:430px){.f-home-count{padding:10px}.f-home-count strong{font-size:20px}.f-home-count span{font-size:11px}.f-home-count-more{font-size:10px}}',
         '.f-progress{height:10px;border-radius:999px;background:#ece4d6;overflow:hidden;margin:6px 0 4px}',
         '.f-progress span{display:block;height:100%;background:var(--f-blue);border-radius:999px;transition:width .2s ease}',
         '.f-last strong{font-size:22px;letter-spacing:.01em}',
