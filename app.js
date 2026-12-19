@@ -561,7 +561,10 @@ const FirebaseApi = {
     async writeBoard(classId, rows) {
         await this.col(classId, 'board').doc('current').set({ rows: rows, updatedAt: new Date().toISOString() });
     },
-    async resetAll() { throw new Error('امسح البيانات من لوحة Firebase.'); }
+    async resetAll() {
+        const snap = await this.db.collection('classes').get();
+        for (const d of snap.docs) { await this.removeClass(d.id); }
+    }
 };
 
 const Api = FIREBASE_CONFIG.apiKey ? FirebaseApi : DemoApi;
@@ -843,14 +846,10 @@ function viewClasses() {
             '<button type="button" data-act="submit" class="f-btn f-btn-primary">أضف الطالب</button></form>' +
             (ui.acctMsg ? '<p class="' + (ui.acctErr ? 'f-err' : 'f-ok') + '">' + esc(ui.acctMsg) + '</p>' : '')) : '') +
         card(sec('ابدأ من الأول') +
-            '<p class="f-p">' + (Api.mode === 'demo'
-                ? 'لو الفصل التجريبي مش محتاجه، امسح كل البيانات وابدأ بفصلك. اللي هتمسحه مابيرجعش.'
-                : 'البيانات دي على Firebase ومشتركة. لو عايز تمسحها، امسحها من لوحة Firebase.') + '</p>' +
-            (Api.mode === 'demo'
-                ? (ui.confirmClear
-                    ? btn('أكيد، امسح كل حاجة', 'resetAll', null, 'danger') + ' ' + btn('رجوع', 'cancelConfirm', null, 'quiet')
-                    : btn('امسح البيانات التجريبية', 'askReset', null, 'quiet'))
-                : ''));
+            '<p class="f-p">' + 'لو مش محتاج اللي في النظام، امسح كل حاجة وابدأ من الأول. اللي هتمسحه مابيرجعش.' + '</p>' +
+            (ui.confirmClear
+                ? btn('أكيد، امسح كل حاجة', 'resetAll', null, 'danger') + ' ' + btn('رجوع', 'cancelConfirm', null, 'quiet')
+                : btn('امسح كل البيانات', 'askReset', null, 'quiet')));
 }
 /* ============================ 14. ATTENDANCE ========================== */
 function viewAttendance() {
@@ -1182,7 +1181,7 @@ function setRoute() {
 }
 
 async function guard(fn) {
-    try { S.err = ''; await fn(); } catch (e) { S.err = (e && e.message) || 'حصل خطأ.'; }
+    try { S.err = ''; await fn(); } catch (e) { S.err = (e && e.message) || 'حصل خطأ.'; S.busy = false; }
     render();
 }
 
