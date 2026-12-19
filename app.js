@@ -51,7 +51,14 @@ const YEARS = ['أولى ثانوي', 'ثانية ثانوي', 'ثالثة ثا�
 const KINDS = ['مذكرة', 'امتحان', 'نص', 'واجب', 'فيديو'];
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-const MARK_LABEL = { p: 'حاضر', a: 'غائب', l: 'متأخر' };
+const MARK_LABEL = { p: 'حاضر', a: 'غائب', l: 'متأخر', e: 'مستأذن' };
+/* الضغط على الحالة بيلف بالترتيب ده، والرجوع لحاضر معناه مسح التسجيل */
+const MARK_CYCLE = ['p', 'a', 'l', 'e'];
+function nextMark(cur) {
+    const i = MARK_CYCLE.indexOf(cur || 'p');
+    const n = MARK_CYCLE[(i + 1) % MARK_CYCLE.length];
+    return n === 'p' ? '' : n;
+}
 const STUDENT_LOGIN_DOMAIN = 'fasly.app';
 const DEMO_TEACHER_CODE = '2026';
 const DEMO_STUDENT_CODE = '1234';
@@ -168,15 +175,20 @@ function attendanceDates(classId) {
 
 function studentAttendance(st) {
     const marks = st.attendance || {};
-    let present = 0, absent = 0, late = 0, marked = 0;
+    let present = 0, absent = 0, late = 0, excused = 0, marked = 0;
     Object.keys(marks).forEach((d) => {
         const m = marks[d];
         if (!m) return;
         marked += 1;
-        if (m === 'p') present += 1; else if (m === 'a') absent += 1; else late += 1;
+        if (m === 'p') present += 1;
+        else if (m === 'a') absent += 1;
+        else if (m === 'e') excused += 1;
+        else late += 1;
     });
-    const rate = marked === 0 ? 0 : Math.round(((present + late * 0.5) / marked) * 100);
-    return { present, absent, late, marked, rate };
+    /* المستأذن مش بيتحسب لا حضور ولا غياب */
+    const counted = marked - excused;
+    const rate = counted === 0 ? 0 : Math.round(((present + late * 0.5) / counted) * 100);
+    return { present, absent, late, excused, marked, rate };
 }
 
 function dayRate(classId, date) {
@@ -184,7 +196,7 @@ function dayRate(classId, date) {
     let marked = 0, present = 0;
     roster.forEach((s) => {
         const m = (s.attendance || {})[date];
-        if (!m) return;
+        if (!m || m === 'e') return;
         marked += 1;
         if (m === 'p') present += 1; else if (m === 'l') present += 0.5;
     });
@@ -1490,9 +1502,7 @@ function errBar() {
 
 /* تسجيل غلط بيوصل لولي الأمر. الشريط ده بيدي فرصة ترجع باللي عملته */
 let undoTimer = null;
-function pushUndo(kind, sid, date, prev, next, name) {
-    const token = uid('u');
-    S.ui.undo = { token: token, kind: kind, sid: sid, date: date, prev: prev || '', next: next || '', name: name || '' };
+function armUndo(token) {
     if (undoTimer) clearTimeout(undoTimer);
     undoTimer = setTimeout(() => {
         undoTimer = null;
@@ -1502,14 +1512,26 @@ function pushUndo(kind, sid, date, prev, next, name) {
         }
     }, 6000);
 }
+function pushUndo(kind, sid, date, prev, next, name) {
+    const token = uid('u');
+    S.ui.undo = { token: token, kind: kind, sid: sid, date: date, prev: prev || '', next: next || '', name: name || '' };
+    armUndo(token);
+}
+/* تحضير المجموعة كله: التراجع بيرجّع اليوم كله زي ما كان */
+function pushUndoGroup(date, prev, count) {
+    const token = uid('u');
+    S.ui.undo = { token: token, kind: 'group', date: date, prev: prev || {}, count: count || 0, name: '' };
+    armUndo(token);
+}
 function undoBar() {
     const u = S.ui && S.ui.undo;
     if (!u) return '';
-    const label = u.kind === 'hw'
-        ? (u.next === 'y' ? 'واجب: عمل' : 'واجب: ما عملش')
-        : (MARK_LABEL[u.next] || 'مسح التسجيل');
+    let text;
+    if (u.kind === 'group') text = 'تم تحضير المجموعة — ' + u.count + ' طالب';
+    else if (u.kind === 'hw') text = 'تم تسجيل «' + (u.next === 'y' ? 'واجب: عمل' : 'واجب: ما عملش') + '» — ' + u.name;
+    else text = 'تم تسجيل «' + (MARK_LABEL[u.next] || 'مسح التسجيل') + '» — ' + u.name;
     return '<div class="f-undo" role="status">' +
-        '<span>تم تسجيل «' + esc(label) + '» — ' + esc(u.name) + '</span>' +
+        '<span>' + esc(text) + '</span>' +
         '<button type="button" class="f-undo-btn" data-act="undoMark">تراجع</button></div>';
 }
 
@@ -2464,12 +2486,88 @@ function privacyLink() {
     return '<p class="f-hint"><a class="f-link" href="#/privacy">الخصوصية: إيه اللي بيتحفظ ومين بيشوفه</a></p>';
 }
 
+/* كارت الطالب: كل حاجة عنه في مكان واحد، ومن غير تابات */
+function studentCardPanel(st, cls) {
+    const att = studentAttendance(st);
+    const mine = gradesOf(st);
+    const avg = studentAverage(st);
+    const hwt = hwTally(st);
+    const miss = missedOf(st, 4);
+    const board = S.boards[cls.id] || [];
+    const place = board.findIndex((r) => r.id === st.id) + 1;
+    const dates = Object.keys(st.attendance || {}).sort().slice(-6);
+    const hwToday = hwOf(st, todayIso());
+    const isT = S.user && S.user.role === 'teacher';
+    const canEdit = canDo('students');
+    const link = parentLink(st, cls);
+
+    /* سطر واحد يلخّص كل حاجة */
+    const bits = [];
+    if (att.marked) bits.push('غايب ' + att.absent + ' من ' + att.marked + ' حصة');
+    if (hwt.n) bits.push('واجب ما اتعملش ' + hwt.n + ' مرة');
+    if (avg !== null) bits.push('متوسطه ' + avg + '٪');
+    if (place > 0) bits.push('ترتيبه ' + place + ' من ' + board.length);
+    const summary = bits.length ? bits.join(' · ') : 'لسه مفيش حاجة متسجلة عنه.';
+
+    const del = !canDo('delete') ? '' : S.ui.confirmStudent === st.id
+        ? btn('أكيد، امسح', 'removeStudent', { id: st.id }, 'danger', true) + btn('رجوع', 'cancelConfirm', null, 'quiet', true)
+        : btn('امسح', 'askRemoveStudent', { id: st.id }, 'quiet', true);
+    const banBtn = !canEdit ? '' : (isBannedNow(st.banned)
+        ? btn('رجّعه', 'toggleBan', { id: st.id }, 'primary', true)
+        : btn('وقف', 'openBan', { id: st.id }, 'quiet', true));
+
+    return card('<div class="f-card-head"><div><strong class="f-card-title">' + esc(st.name) + '</strong>' +
+            '<span class="f-card-sub">' + esc(deptLabel(cls)) + (st.type ? ' · ' + esc(st.type) : '') + '</span></div>' +
+            btn('رجوع', 'closeStudent', null, 'quiet', true) + '</div>' +
+        '<p class="f-sum">' + esc(summary) + '</p>' +
+        '<div class="f-stats">' +
+            stat('الحضور', att.marked ? att.rate + '٪' : '—', att.marked + ' حصة', att.marked && att.rate < 75 ? 'bad' : 'good') +
+            stat('غياب', String(att.absent), att.late ? 'وتأخير ' + att.late : 'من ' + att.marked) +
+            stat('الواجب', hwt.total ? hwt.y + '/' + hwt.total : '—', hwt.n ? 'ما عملش ' + hwt.n : 'منظم') +
+            stat('المتوسط', avg === null ? '—' : avg + '٪', mine.length + ' تقييم') +
+        '</div>' +
+        '<p class="f-hint">واجب النهاردة: ' + (hwToday === 'y' ? 'عمله' : hwToday === 'n' ? 'ما عملوش' : 'لسه ما اتسجلش') + '</p>' +
+        (miss.length
+            ? '<div class="f-sec"><h2 class="f-sec-title">اللي فاته</h2></div><ul class="f-list">' + miss.map((x) =>
+                '<li class="f-row"><span class="f-row-name">' + esc(fmtIso(x.date)) + '</span>' +
+                '<span class="f-pill is-' + x.kind + '">' + esc(x.why) + '</span></li>').join('') + '</ul>'
+            : '') +
+        (dates.length
+            ? '<div class="f-sec"><h2 class="f-sec-title">آخر أيام الحضور</h2></div><ul class="f-list">' + dates.slice().reverse().map((d) =>
+                '<li class="f-row"><span class="f-row-name">' + esc(fmtIso(d)) + '</span>' +
+                '<span class="f-pill is-' + (st.attendance[d] || 'none') + '">' + esc(MARK_LABEL[st.attendance[d]] || 'مش مسجّل') + '</span></li>').join('') + '</ul>'
+            : '') +
+        (mine.length
+            ? '<div class="f-sec"><h2 class="f-sec-title">الدرجات</h2></div><table class="f-table"><thead><tr><th>التقييم</th><th>الدرجة</th><th>النسبة</th></tr></thead><tbody>' +
+              mine.map((g) => '<tr><td>' + esc(g.title) + '</td><td><bdi dir="ltr">' + g.score + ' / ' + g.max + '</bdi></td><td>' + Math.round(gradePct(g)) + '٪</td></tr>').join('') +
+              '</tbody></table>'
+            : '<p class="f-hint">لسه مفيش درجات.</p>') +
+        '<div class="f-sec"><h2 class="f-sec-title">الملاحظة</h2>' +
+        (S.ui.noteFor === st.id
+            ? '<input class="f-input" data-model="noteText" value="' + esc(S.ui.noteText || '') + '" placeholder="اكتب الملاحظة">' +
+              '<div class="f-stu-actions">' + btn('حفظ الملاحظة', 'noteSave', { id: st.id }, 'primary', true) + btn('إلغاء', 'noteCancel', null, 'quiet', true) + '</div>'
+            : '<p class="f-p">' + esc(String(st.note || '').trim() || 'مافيش ملاحظة.') + '</p>' +
+              (canEdit ? '<div class="f-stu-actions">' + btn('تعديل الملاحظة', 'noteEdit', { id: st.id }, 'quiet', true) + '</div>' : '')) +
+        '</div>' +
+        '<div class="f-sec"><h2 class="f-sec-title">أوامر</h2></div>' +
+        '<div class="f-stu-actions">' +
+        btn('تقريره لولي الأمر', 'openReport', { id: st.id }, 'primary', true) +
+        (canEdit ? btn('كوده', 'openCode', { id: st.id }, 'quiet', true) + btn('تعديل بياناته', 'editStudent', { id: st.id }, 'quiet', true) : '') +
+        banBtn + del +
+        '</div>' +
+        '<div class="f-share">' +
+        '<a class="f-btn f-btn-quiet f-btn-inline" href="' + esc(link) + '" target="_blank" rel="noreferrer">افتح تقريره</a>' +
+        '</div>', 'f-studentcard');
+}
+
 function viewStudents() {
     const cls = currentClass();
     if (!cls) return card(empty('مافيش أقسام لسه. ابدأ من صفحة «الأقسام».') +
         '<a class="f-btn f-btn-primary f-btn-inline" href="#/classes">اذهب إلى الأقسام</a>');
     const roster = rosterOf(cls.id);
     const ui = S.ui;
+    const openStu = ui.openStudent ? roster.find((x) => x.id === ui.openStudent) : null;
+    if (openStu) return studentCardPanel(openStu, cls);
     const open = ui.addStudentOpen === true;
     const editing = ui.editStudentId ? roster.find((x) => x.id === ui.editStudentId) : null;
 
@@ -2524,10 +2622,10 @@ function viewStudents() {
                 ? btn('رجّعه', 'toggleBan', { id: st.id }, 'primary', true)
                 : btn('وقف', 'openBan', { id: st.id }, 'quiet', true));
             return '<li class="f-row"><span class="f-avatar">' + esc(st.name.charAt(0)) + '</span>' +
-                '<div class="f-row-main"><span class="f-row-name">' + esc(st.name) + '</span>' +
+                '<button type="button" class="f-row-main f-row-open" data-act="openStudent" data-id="' + esc(st.id) + '"><span class="f-row-name">' + esc(st.name) + '</span>' +
                 '<span class="f-row-sub">' + (isBannedNow(st.banned) ? '<b class="f-banned">' + esc(banLabel(st.banned)) + ' — مش بيدخل</b> · ' : '') +
                 (st.type ? esc(st.type) + ' · ' : '') + 'حضور ' + att.rate + '٪ · متوسط ' + (avg === null ? '—' : avg + '٪') +
-                (st.entry ? ' · كوده <bdi dir="ltr">' + esc(st.entry) + '</bdi>' : '') + '</span></div>' +
+                (st.entry ? ' · كوده <bdi dir="ltr">' + esc(st.entry) + '</bdi>' : '') + '</span></button>' +
                 '<span class="f-stu-actions">' + (canDo('students') ? btn('كوده', 'openCode', { id: st.id }, 'quiet', true) : '') +
                 btn('تقريره', 'openReport', { id: st.id }, 'quiet', true) +
                 (canDo('students') ? btn('تعديل', 'editStudent', { id: st.id }, 'quiet', true) + banBtn : '') + del + '</span></li>';
@@ -2572,57 +2670,83 @@ function viewStudents() {
 }
 
 /* ============================ 14. ATTENDANCE ========================== */
+/* أقرب يوم حصة قبل أو بعد تاريخ معيّن */
+function stepLessonDate(cls, date, step) {
+    const days = classDays(cls);
+    let d = fromIso(date || todayIso());
+    for (let i = 0; i < 60; i++) {
+        d = addDays(d, step);
+        if (!days.length || days.indexOf(d.getDay()) >= 0) return iso(d);
+    }
+    return date || todayIso();
+}
+
+/* رقم الحصة: ترتيب الأيام المسجلة لحد اليوم ده */
+function lessonNo(cls, date) {
+    return attendanceDates(cls.id).filter((x) => x <= date).length;
+}
+
 function viewAttendance() {
     const cls = currentClass();
     if (!cls) return card(empty('ضيف مجموعة الأول من صفحة «الأقسام».'));
     const roster = rosterOf(cls.id);
     /* نفس تاريخ الرئيسية: النهاردة. لو جاي من «آخر حصة» التاريخ بيتحدد من هناك */
     const date = S.ui.date || todayIso();
-    const marks = {};
-    roster.forEach((st) => { marks[st.id] = (st.attendance || {})[date]; });
-    const marked = roster.filter((st) => marks[st.id]).length;
-    const present = roster.filter((st) => marks[st.id] === 'p').length;
-    const absent = roster.filter((st) => marks[st.id] === 'a').length;
-    const late = roster.filter((st) => marks[st.id] === 'l').length;
     const dd = fromIso(date);
+    const marks = {};
+    roster.forEach((st) => { marks[st.id] = (st.attendance || {})[date] || ''; });
+    const marked = roster.filter((st) => marks[st.id]).length;
+    const left = roster.length - marked;
+    const counts = { p: 0, a: 0, l: 0, e: 0 };
+    roster.forEach((st) => { const k = marks[st.id] || 'p'; counts[k] = (counts[k] || 0) + 1; });
+    const canAtt = canDo('attendance');
+    const canHw = canDo('homework');
+    const no = lessonNo(cls, date);
+    const isToday = date === todayIso();
 
-    return card(sec('تسجيل الحضور', longDateFull(dd)) +
-        '<div class="f-form-row">' +
-        '<label class="f-field"><span class="f-field-label">التاريخ</span>' +
-        '<input class="f-input" type="date" dir="ltr" data-model="date" value="' + esc(date) + '"></label>' +
-        '<div class="f-field"><span class="f-field-label">إجراء سريع</span>' +
-        (canDo('attendance') ? btn('الكل حاضر', 'allPresent', null, 'quiet') : '') + ' ' +
-        (canDo('delete') ? (S.ui.confirmDay === date
-            ? btn('أكيد، امسح اليوم', 'clearDay', { date: date }, 'danger')
-            : btn('امسح تسجيل اليوم', 'askClearDay', { date: date }, 'quiet')) : '') + '</div></div>' +
-        (classDays(cls).length
-            ? '<p class="f-hint">' + esc(className(cls)) + (groupLine(cls) ? ' — ' + esc(groupLine(cls)) : '') + '. التاريخ على النهاردة، وغيّره لو بتسجل يوم تاني.</p>' +
-              (classDays(cls).length > 1
-                  ? '<div class="f-chips" role="group" aria-label="أيام المجموعة">' + classDays(cls).map((d) =>
-                      '<button type="button" class="f-chip' + (dd.getDay() === d ? ' is-on' : '') + '" data-act="pickDay" data-day="' + d + '">' + DAYS[d] + ' ' + shortDate(dateForDay(d)) + '</button>'
-                    ).join('') + '</div>'
-                  : '')
-            : (isWeekend(dd) ? '<p class="f-hint">اليوم ده في الويكند (جمعة أو سبت). لو عندك حصة، سجّل عادي.</p>' : '')) +
-        '<p class="f-tally"><span>سجّلت <bdi>' + marked + '</bdi> من <bdi>' + roster.length + '</bdi></span>' +
-        '<span class="f-tally-p">حاضر <bdi>' + present + '</bdi></span>' +
-        '<span class="f-tally-a">غائب <bdi>' + absent + '</bdi></span>' +
-        '<span class="f-tally-l">متأخر <bdi>' + late + '</bdi></span></p>' +
-        (roster.length ? '<ul class="f-list">' + roster.map((st) => {
-            const m = marks[st.id];
-            const seg = canDo('attendance')
-                ? ['p', 'a', 'l'].map((k) =>
-                    (canDo('attendance')
-                        ? '<button type="button" class="f-seg-btn is-' + k + (m === k ? ' is-on' : '') + '" data-act="mark" data-id="' + esc(st.id) + '" data-mark="' + k + '" data-date="' + esc(date) + '">' + MARK_LABEL[k] + '</button>'
-                        : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>')
-                  ).join('')
-                : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>';
-            const hwv = hwOf(st, date);
-            const hwSeg = canDo('homework')
+    /* فوق الأسماء: الحصة وتاريخها، وسهمين للّي قبل واللّي بعد */
+    const head = '<div class="f-lesson">' +
+        '<button type="button" class="f-lesson-arrow" data-act="attStep" data-step="-1" aria-label="الحصة اللي قبل">›</button>' +
+        '<div class="f-lesson-mid"><strong>' + (no ? 'الحصة ' + no : 'حصة جديدة') + '</strong>' +
+        '<span>' + esc(longDateFull(dd)) + (isToday ? ' · النهاردة' : '') + '</span></div>' +
+        '<button type="button" class="f-lesson-arrow" data-act="attStep" data-step="1" aria-label="الحصة اللي بعد">‹</button>' +
+        '</div>';
+
+    const rows = roster.length ? '<ul class="f-list">' + roster.map((st) => {
+        const m = marks[st.id];
+        const eff = m || 'p';
+        const hwv = hwOf(st, date);
+        return '<li class="f-att' + (m ? '' : ' is-new') + '">' +
+            '<button type="button" class="f-att-name" data-act="openStudent" data-id="' + esc(st.id) + '">' + esc(st.name) + '</button>' +
+            '<span class="f-seg">' +
+            (canAtt
+                ? '<button type="button" class="f-mark is-' + eff + '" data-act="markCycle" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">' + esc(MARK_LABEL[eff]) + '</button>'
+                : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>') +
+            (canHw
                 ? '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">واجب</button>' +
                   '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">لا</button>'
-                : (hwv ? '<span class="f-pill is-' + (hwv === 'y' ? 'p' : 'a') + '">واجب: ' + (hwv === 'y' ? 'عمل' : 'لا') + '</span>' : '');
-            return '<li class="f-att"><span class="f-att-name">' + esc(st.name) + '</span><span class="f-seg">' + seg + hwSeg + '</span></li>';
-        }).join('') + '</ul>' : empty('مافيش طلاب في المجموعة دي.')));
+                : (hwv ? '<span class="f-pill is-' + (hwv === 'y' ? 'p' : 'a') + '">واجب: ' + (hwv === 'y' ? 'عمل' : 'لا') + '</span>' : '')) +
+            '</span></li>';
+    }).join('') + '</ul>' : empty('مافيش طلاب في المجموعة دي.');
+
+    return card(head +
+        (canAtt && left
+            ? '<button type="button" class="f-btn f-btn-primary f-att-cta" data-act="markAllPresent">تحضير المجموعة — الكل حاضر</button>' +
+              '<p class="f-hint">اللي لسه متسجلوش باينين «حاضر». دوس الزرار ده يتسجلوا كلهم مرة واحدة، وبعدها غيّر اللي غايب أو متأخر بالضغط على حالته.</p>'
+            : '') +
+        '<p class="f-tally"><span class="f-tally-p">حاضر <bdi>' + counts.p + '</bdi></span>' +
+        '<span class="f-tally-a">غائب <bdi>' + counts.a + '</bdi></span>' +
+        '<span class="f-tally-l">متأخر <bdi>' + counts.l + '</bdi></span>' +
+        (counts.e ? '<span class="f-tally-e">مستأذن <bdi>' + counts.e + '</bdi></span>' : '') +
+        '<span>مسجّل <bdi>' + marked + '</bdi> من <bdi>' + roster.length + '</bdi></span></p>' +
+        rows +
+        '<div class="f-day-row">' +
+        '<label class="f-day-date"><span>التاريخ</span>' +
+        '<input class="f-input" type="date" dir="ltr" data-model="date" value="' + esc(date) + '"></label>' +
+        (canDo('delete') ? (S.ui.confirmDay === date
+            ? btn('أكيد، امسح اليوم', 'clearDay', { date: date }, 'danger', true)
+            : btn('امسح تسجيل اليوم', 'askClearDay', { date: date }, 'quiet', true)) : '') +
+        '</div>');
 }
 
 /* ====================== 14b. سجل الحضور ============================== */
@@ -3547,6 +3671,83 @@ document.addEventListener('click', (ev) => {
     if (act === 'noteCancel') { ui.noteFor = ''; ui.noteText = ''; render(); return; }
     if (act === 'noteShow') { ui.noteOpen = id; ui.noteFor = ''; render(); return; }
     if (act === 'noteHide') { ui.noteOpen = ''; render(); return; }
+    if (act === 'attStep') {
+        if (!cls) return;
+        const step = Number(el.getAttribute('data-step')) || 1;
+        S.ui.date = stepLessonDate(cls, S.ui.date || todayIso(), step);
+        render();
+        return;
+    }
+    if (act === 'markCycle') {
+        if (!cls || !canDo('attendance')) return;
+        const cdate = el.getAttribute('data-date');
+        const cst = S.students.find((x) => x.id === id);
+        if (!cst) return;
+        const now = (cst.attendance || {})[cdate] || 'p';
+        const want = nextMark(now);
+        const next = Object.assign({}, cst.attendance || {});
+        if (want) next[cdate] = want; else delete next[cdate];
+        cst.attendance = next;
+        pushUndo('att', id, cdate, now === 'p' ? '' : now, want, cst.name);
+        S.err = '';
+        render();
+        guard(async () => {
+            try {
+                await Api.setMark(cls.id, id, cdate, want);
+            } catch (e) {
+                const s2 = S.students.find((x) => x.id === id);
+                if (s2) {
+                    const back = Object.assign({}, s2.attendance || {});
+                    if (now === 'p') delete back[cdate]; else back[cdate] = now;
+                    s2.attendance = back;
+                }
+                throw e;
+            }
+            Promise.resolve(syncBoard(cls.id)).catch(() => {});
+        });
+        return;
+    }
+    if (act === 'markAllPresent') {
+        if (!cls || !canDo('attendance')) return;
+        const gdate = ui.date || todayIso();
+        const prev = {};
+        const todo = [];
+        rosterOf(cls.id).forEach((st) => {
+            prev[st.id] = (st.attendance || {})[gdate] || '';
+            if (!prev[st.id]) todo.push(st.id);
+        });
+        if (!todo.length) { ui.attMsg = 'كله متسجل خلاص.'; render(); return; }
+        todo.forEach((sid) => {
+            const st = S.students.find((x) => x.id === sid);
+            if (!st) return;
+            const next = Object.assign({}, st.attendance || {});
+            next[gdate] = 'p';
+            st.attendance = next;
+        });
+        ui.attMsg = '';
+        pushUndoGroup(gdate, prev, todo.length);
+        S.err = '';
+        render();
+        guard(async () => {
+            for (const sid of todo) await Api.setMark(cls.id, sid, gdate, 'p');
+            await syncBoard(cls.id);
+        });
+        return;
+    }
+    if (act === 'openStudent') {
+        if (!id) return;
+        S.ui.openStudent = id;
+        if (S.user && S.user.role === 'student') return;
+        S.route = '/students';
+        location.hash = '#/students';
+        render();
+        return;
+    }
+    if (act === 'closeStudent') {
+        S.ui.openStudent = '';
+        render();
+        return;
+    }
     if (act === 'retryUpload') {
         if (!S.ui.file) { S.ui.fileMsg = 'اختار الملف الأول.'; S.ui.fileErr = true; render(); return; }
         runSubmit('uploadCloud');
@@ -3564,6 +3765,22 @@ document.addEventListener('click', (ev) => {
         ui.undo = null;
         if (undoTimer) { clearTimeout(undoTimer); undoTimer = null; }
         if (!u) { render(); return; }
+        if (u.kind === 'group') {
+            const ids = Object.keys(u.prev || {});
+            ids.forEach((sid) => {
+                const st = S.students.find((x) => x.id === sid);
+                if (!st) return;
+                const back = Object.assign({}, st.attendance || {});
+                if (u.prev[sid]) back[u.date] = u.prev[sid]; else delete back[u.date];
+                st.attendance = back;
+            });
+            render();
+            guard(async () => {
+                for (const sid of ids) await Api.setMark(cls.id, sid, u.date, u.prev[sid] || '');
+                await syncBoard(cls.id);
+            });
+            return;
+        }
         const ust = S.students.find((x) => x.id === u.sid);
         if (!ust) { render(); return; }
         if (u.kind === 'hw') {
@@ -4818,6 +5035,31 @@ function injectStyles() {
         '.f-note-actions{display:flex;gap:6px;margin-top:5px}',
         '.f-note-actions .f-btn{min-height:28px;padding:2px 10px;font-size:11.5px}',
         '.f-hw{display:inline-flex;gap:5px;align-items:center}',
+        '.f-studentcard .f-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin:0 0 6px}',
+        '.f-card-title{display:block;font-size:17px;color:var(--f-ink)}',
+        '.f-card-sub{display:block;font-size:12px;color:var(--f-ink3);margin-top:3px}',
+        '.f-sum{margin:0 0 12px;font-size:13px;color:var(--f-ink2);background:var(--f-blue-soft);border:1px solid #cfe3e0;border-radius:11px;padding:9px 12px}',
+        '.f-row-open{background:none;border:0;padding:0;font:inherit;text-align:right;cursor:pointer;display:block}',
+        '.f-lesson{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:8px 10px;border:1px solid var(--f-line);border-radius:12px;background:#fff}',
+        '.f-lesson-arrow{flex:0 0 auto;width:38px;height:38px;border-radius:10px;border:1px solid var(--f-line);background:#fff;font:inherit;font-size:18px;line-height:1;color:var(--f-ink2);cursor:pointer}',
+        '.f-lesson-arrow:active{background:var(--f-blue-soft)}',
+        '.f-lesson-mid{flex:1 1 auto;text-align:center;min-width:0}',
+        '.f-lesson-mid strong{display:block;font-size:15px;color:var(--f-ink)}',
+        '.f-lesson-mid span{display:block;font-size:12px;color:var(--f-ink3);margin-top:2px}',
+        '.f-mark{font:inherit;font-size:12.5px;font-weight:700;min-height:34px;padding:0 14px;border-radius:10px;border:1px solid var(--f-line);background:#fff;color:var(--f-ink2);cursor:pointer;white-space:nowrap}',
+        '.f-mark.is-p{background:var(--f-green-soft);border-color:#bfe3cb;color:var(--f-green)}',
+        '.f-mark.is-a{background:var(--f-red-soft);border-color:#f6c9c9;color:var(--f-red)}',
+        '.f-mark.is-l{background:var(--f-amber-soft);border-color:#f2dcaa;color:var(--f-amber)}',
+        '.f-mark.is-e{background:#EEF1F4;border-color:#DDE2E8;color:var(--f-ink2)}',
+        '.f-att.is-new .f-mark{opacity:.6;border-style:dashed}',
+        '.f-att-name{flex:1 1 auto;background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--f-ink);text-align:right;cursor:pointer}',
+        '.f-att-cta{display:block;width:100%;margin:0 0 8px}',
+        '.f-tally-e{color:var(--f-ink2)}',
+        '.f-more{margin-top:10px}',
+        '.f-day-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0 0}',
+        '.f-day-date{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--f-ink3)}',
+        '.f-day-date .f-input{width:auto;min-height:36px;padding:4px 8px;font-size:12.5px}',
+        '.f-more summary{cursor:pointer;font-size:12.5px;color:var(--f-ink3);padding:8px 0}',
         '.f-dest{display:block;margin:0 0 10px;padding:9px 12px;border-radius:11px;background:var(--f-blue-soft);border:1px solid #cfe3e0;font-size:12.5px;color:var(--f-ink2)}',
         '.f-dest strong{color:var(--f-ink);font-weight:800}',
         '.f-up-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}',
