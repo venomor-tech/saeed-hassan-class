@@ -41,6 +41,11 @@ const SKILLS = [
 ];
 const LEVELS = ['ضعيف', 'مقبول', 'جيد', 'جيد جداً', 'ممتاز'];
 const STU_TYPES = ['عام', 'ثانوي عام', 'بكالوريا', 'أخرى'];
+/* القايمتين دول بتوع المدرس: هو اللي بيضيف ويمسح، والافتراضي بيظهر لو لسه ماغيّرش حاجة */
+function deptWord(n) { return n === 1 ? 'قسم واحد' : (n === 2 ? 'قسمين' : n + ' أقسام'); }
+function stuWord(n) { return n === 1 ? 'طالب واحد' : (n === 2 ? 'طالبين' : n + ' طلاب'); }
+function typeList() { return (S.types && S.types.length) ? S.types : STU_TYPES; }
+function yearList() { return (S.years && S.years.length) ? S.years : YEARS; }
 /* السنة الدراسية بتاعة القسم — القسم = سنة + نوع الطالب، وجواه مجموعات */
 const YEARS = ['أولى ثانوي', 'ثانية ثانوي', 'ثالثة ثانوي'];
 const KINDS = ['مذكرة', 'امتحان', 'نص', 'واجب', 'فيديو'];
@@ -467,6 +472,8 @@ const DemoApi = {
     async assertFreshCode() { /* demo: no old accounts */ },
     async loadTypes() { return Array.isArray(this.store.types) ? this.store.types : []; },
     async saveTypes(list) { this.store.types = list.slice(); this.persist(); },
+    async loadYears() { return Array.isArray(this.store.years) ? this.store.years : []; },
+    async saveYears(list) { this.store.years = list.slice(); this.persist(); },
     async listPosts() { return (this.store.posts || []).slice().sort((a, b) => (a.ts < b.ts ? 1 : -1)); },
     async addPost(text, user) {
         this.store.posts = this.store.posts || [];
@@ -541,11 +548,22 @@ const FirebaseApi = {
     async init() {
         const v = '10.12.2';
         const base = 'https://www.gstatic.com/firebasejs/' + v + '/';
-        await loadScript(base + 'firebase-app-compat.js');
-        await Promise.all([
-            loadScript(base + 'firebase-auth-compat.js'),
-            loadScript(base + 'firebase-firestore-compat.js')
-        ]);
+        const ready = () => !!(window.firebase && firebase.auth && firebase.firestore);
+        /* الصفحة بتنزّل الملفات التلاتة مع بعض من أول لحظة (سكربتات async في index.html).
+           هنا بنستناها بس، ولو ماوصلتش في الوقت بننزّلها بنفسنا زي الأول. */
+        if (!ready() && window.__fbSdkTags) {
+            const t0 = Date.now();
+            while (!ready() && Date.now() - t0 < 9000) {
+                await new Promise((r) => setTimeout(r, 40));
+            }
+        }
+        if (!ready()) {
+            if (!window.firebase) await loadScript(base + 'firebase-app-compat.js');
+            await Promise.all([
+                (window.firebase && firebase.auth) ? null : loadScript(base + 'firebase-auth-compat.js'),
+                (window.firebase && firebase.firestore) ? null : loadScript(base + 'firebase-firestore-compat.js')
+            ]);
+        }
         firebase.initializeApp(FIREBASE_CONFIG);
         this.auth = firebase.auth();
         this.db = firebase.firestore();
@@ -864,6 +882,18 @@ const FirebaseApi = {
         const uid = (this.auth.currentUser && this.auth.currentUser.uid) || '';
         if (!uid) return;
         await this.db.collection('users').doc(uid).set({ types: list }, { merge: true });
+    },
+    async loadYears() {
+        const uid = (this.auth.currentUser && this.auth.currentUser.uid) || '';
+        if (!uid) return [];
+        const d = await this.db.collection('users').doc(uid).get();
+        const list = d.exists ? d.data().years : null;
+        return Array.isArray(list) ? list : [];
+    },
+    async saveYears(list) {
+        const uid = (this.auth.currentUser && this.auth.currentUser.uid) || '';
+        if (!uid) return;
+        await this.db.collection('users').doc(uid).set({ years: list }, { merge: true });
     },
     async isBanned(classId, studentId) {
         const doc = await this.db.collection('classes').doc(classId).get();
@@ -1245,14 +1275,38 @@ function dayBars(items) {
 function medal(n) { return '<span class="f-medal' + (n <= 3 ? ' is-' + n : '') + '">' + n + '</span>'; }
 
 /* الشريط اللي فوق: كل قسم وعدد طلابه، وانتقال سريع بينهم */
+/* فوق خالص: القسم باسمه، وتحته مجموعاته، وتحت كل مجموعة أيامها */
+function groupDaysText(c) {
+    const ds = classDays(c);
+    if (!ds.length) return 'أيامها لسه مش متحددة';
+    return ds.map((d) => DAYS[d]).join(' و ');
+}
+let openDept = null;
 function sectionBar() {
     if (!S.classes.length) return '';
     const cur = currentClass();
-    return '<div class="f-chips f-chips-bar" role="group" aria-label="اختيار المجموعة">' +
-        S.classes.map((c) => '<button type="button" class="f-chip' + (cur && c.id === cur.id ? ' is-on' : '') +
-            '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(className(c)) +
-            '<span class="f-chip-n">' + rosterOf(c.id).length + '</span></button>').join('') +
-        '<a class="f-chip f-chip-add" href="#/classes">+ مجموعة</a></div>';
+    const ds = depts();
+    if (openDept && !ds.some((d) => d.key === openDept)) openDept = null;
+    const open = ds.filter((d) => d.key === openDept)[0] || null;
+    const bar = ds.map((d) => {
+        const on = d.key === openDept;
+        return '<button type="button" class="f-tree-dept' + (on ? ' is-on' : '') + '" data-act="toggleDept" data-id="' + esc(d.key) + '" aria-expanded="' + (on ? 'true' : 'false') + '">' +
+            '<span class="f-tree-k">القسم</span>' +
+            '<strong class="f-tree-dept-name">' + esc(d.year + ' · ' + d.type) + '</strong>' +
+            '<span class="f-tree-dept-n">' + d.groups.length + ' ' + groupsWord(d.groups.length) + '</span>' +
+            '<span class="f-tree-caret">' + (on ? '▴' : '▾') + '</span>' +
+            '</button>';
+    }).join('');
+    const panel = open ? '<div class="f-tree-panel"><div class="f-tree-panel-in">' +
+        open.groups.map((c) =>
+            '<button type="button" class="f-tree-grp' + (cur && c.id === cur.id ? ' is-on' : '') + '" data-act="pickClass" data-id="' + esc(c.id) + '">' +
+            '<span class="f-tree-name">' + esc(className(c)) + '</span>' +
+            '<span class="f-tree-days">' + esc(groupDaysText(c)) + '</span>' +
+            '<span class="f-tree-n">' + rosterOf(c.id).length + '</span>' +
+            '</button>').join('') +
+        '<a class="f-tree-add" href="#/classes">+ مجموعة</a>' +
+        '</div></div>' : '';
+    return '<div class="f-tree" role="group" aria-label="القسم ومجموعاته"><div class="f-tree-bar">' + bar + '</div>' + panel + '</div>';
 }
 
 function className(c) {
@@ -1263,17 +1317,17 @@ function className(c) {
 /* القسم = السنة الدراسية + نوع الطالب. كل مجموعة مستند class جوه القسم ده. */
 function yearOf(c) {
     const y = c ? String(c.year || '').trim() : '';
-    return y || YEARS[0];
+    return y || yearList()[0];
 }
 function typeOf(c) {
     const t = c ? String(c.type || '').trim() : '';
-    return t || STU_TYPES[0];
+    return t || typeList()[0];
 }
 function deptLabel(c) { return yearOf(c) + ' · ' + typeOf(c); }
 function deptKeyOf(c) { return yearOf(c) + '|' + typeOf(c); }
 function deptOrder(d) {
-    const y = YEARS.indexOf(d.year);
-    const t = STU_TYPES.indexOf(d.type);
+    const y = yearList().indexOf(d.year);
+    const t = typeList().indexOf(d.type);
     return (y < 0 ? 90 : y) * 10 + (t < 0 ? 9 : t);
 }
 /* أقسام المدرس: كل قسم ومعاه مجموعاته، مرتبين بالسنة وبعدين بالنوع */
@@ -1892,20 +1946,18 @@ function classForm(editing) {
     const hint = editing
         ? 'غيّر السنة أو النوع أو الاسم أو الأيام، وانت حر تعدل وقت ما تحب.'
         : (inDept ? 'المجموعة دي هتتضاف جوه ' + ui.clsDeptLabel + '.' : 'القسم بيتحدد بالسنة الدراسية ونوع الطالب، وأول مجموعة جواه بتعمل القسم.');
-    const yearNow = ui.clsYear || YEARS[0];
-    const typeNow = ui.clsType || STU_TYPES[0];
-    const yearSel = '<label class="f-field"><span class="f-field-label">السنة الدراسية</span>' +
-        '<select class="f-input" data-model="clsYear">' + YEARS.map((y) =>
-            '<option value="' + esc(y) + '"' + (yearNow === y ? ' selected' : '') + '>' + esc(y) + '</option>').join('') + '</select></label>';
-    const typeSel = '<label class="f-field"><span class="f-field-label">نوع الطالب</span>' +
-        '<select class="f-input" data-model="clsType">' + STU_TYPES.map((t) =>
-            '<option value="' + esc(t) + '"' + (typeNow === t ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select></label>';
+    const years = yearList();
+    const types = typeList();
+    const yearNow = ui.clsYear || years[0];
+    const typeNow = ui.clsType || types[0];
+    const yearSel = listField({ label: 'السنة الدراسية', model: 'clsYear', list: years, cur: yearNow, kind: 'year' });
+    const typeSel = listField({ label: 'نوع الطالب', model: 'clsType', list: types, cur: typeNow, kind: 'type' });
     const dayButtons = DAYS.map((d, i) =>
         '<button type="button" class="f-chip' + (days.indexOf(i) >= 0 ? ' is-on' : '') + '" data-act="toggleDay" data-day="' + i + '">' + d + '</button>'
     ).join('');
     return card(sec(title, hint) +
         '<form class="f-form" data-submit="' + (editing ? 'saveClass' : 'addClass') + '">' +
-        '<div class="f-form-row">' + yearSel + typeSel + '</div>' +
+        '<div class="f-form-row' + ((ui.typesOpen || ui.yearsOpen) ? ' has-open' : '') + '">' + yearSel + typeSel + '</div>' +
         '<label class="f-field"><span class="f-field-label">اسم المجموعة</span>' +
         '<input class="f-input" data-model="clsName" value="' + esc(ui.clsName || '') + '" placeholder="مثال: مجموعة الخميس"></label>' +
         '<div class="f-field"><span class="f-field-label">أيام المجموعة</span>' +
@@ -2142,6 +2194,37 @@ function viewPrivacy() {
         '<p class="f-hint"><a class="f-link" href="#/">رجوع</a></p>');
 }
 
+/* خانة اختيار من قايمة المدرس + زرار يضيف ويمسح منها */
+function listField(o) {
+    const list = o.list;
+    const isType = o.kind === 'type';
+    const open = isType ? !!S.ui.typesOpen : !!S.ui.yearsOpen;
+    const openAct = isType ? 'openTypes' : 'openYears';
+    const delAct = isType ? 'delType' : 'delYear';
+    const addKind = isType ? 'addType' : 'addYear';
+    const addModel = isType ? 'newType' : 'newYear';
+    const addLabel = isType ? '+ نوع' : '+ سنة';
+    const ph = isType ? 'مثال: بكالوريا علمي' : 'مثال: تمهيدي';
+    const hint = isType
+        ? 'دوس × على النوع اللي مش عايزه. النوع اللي عليه قسم أو طالب مش هيتشال.'
+        : 'دوس × على السنة اللي مش عايزها. السنة اللي عليها قسم مش هتتشال.';
+    return '<div class="f-field"><span class="f-field-label">' + esc(o.label) + '</span>' +
+        '<div class="f-pick-row">' +
+        '<select class="f-input" data-model="' + o.model + '">' + list.map((v) =>
+            '<option value="' + esc(v) + '"' + (o.cur === v ? ' selected' : '') + '>' + esc(v) + '</option>').join('') + '</select>' +
+        '<button type="button" class="f-btn f-btn-quiet f-btn-sm" data-act="' + openAct + '">' + (open ? 'تمام' : addLabel) + '</button>' +
+        '</div>' +
+        (open ? '<div class="f-pick-manage">' +
+            '<div class="f-chips">' + list.map((v) =>
+                '<span class="f-chip is-on">' + esc(v) +
+                '<button type="button" class="f-chip-x" data-act="' + delAct + '" data-name="' + esc(v) + '" aria-label="امسح ' + esc(v) + '">×</button></span>').join('') + '</div>' +
+            '<div class="f-pick-row" data-submit="' + addKind + '">' +
+            '<input class="f-input" data-model="' + addModel + '" value="' + esc(S.ui[addModel] || '') + '" placeholder="' + esc(ph) + '">' +
+            '<button type="button" data-act="submit" class="f-btn f-btn-primary f-btn-sm">ضيف</button></div>' +
+            '<span class="f-hint">' + esc(hint) + '</span></div>' : '') +
+        '</div>';
+}
+
 function typePicker() {
     const cur = String(S.ui.stuType || '');
     const list = (S.types && S.types.length) ? S.types : STU_TYPES;
@@ -2149,7 +2232,7 @@ function typePicker() {
         '<select class="f-input" data-model="stuType">' +
         '<option value=""' + (cur ? '' : ' selected') + '>— من غير نوع —</option>' +
         list.map((t) => '<option value="' + esc(t) + '"' + (cur === t ? ' selected' : '') + '>' + esc(t) + '</option>').join('') +
-        '</select><span class="f-hint">القايمة دي انت اللي بتظبطها من صفحة «المساعدين»، وتقدر تضيف أو تمسح منها.</span></label>';
+        '</select><span class="f-hint">القايمة دي انت اللي بتظبطها من صفحة «الأقسام»، وتقدر تضيف أو تمسح منها.</span></label>';
 }
 
 /* أنواع الطلاب: قايمة المدرس، بيضيف ويمسح منها بنفسه */
@@ -2159,7 +2242,7 @@ function typesCard() {
         (list.length
             ? '<div class="f-chips" role="group" aria-label="أنواع الطلاب">' + list.map((t) =>
                 '<span class="f-chip is-on">' + esc(t) +
-                '<button type="button" class="f-chip-x" data-act="delType" data-type="' + esc(t) + '" aria-label="امسح ' + esc(t) + '">×</button></span>').join('') + '</div>'
+                '<button type="button" class="f-chip-x" data-act="delType" data-name="' + esc(t) + '" aria-label="امسح ' + esc(t) + '">×</button></span>').join('') + '</div>'
             : '<p class="f-hint">ضيف الأنواع اللي بتستخدمها، زي: عام، ثانوي عام، بكالوريا.</p>') +
         '<form class="f-form" data-submit="addType">' +
         '<label class="f-field"><span class="f-field-label">ضيف نوع</span>' +
@@ -3125,6 +3208,13 @@ async function refreshTypes() {
     } catch (e) { S.types = (S.types && S.types.length) ? S.types : STU_TYPES.slice(); }
 }
 
+async function refreshYears() {
+    try {
+        const list = await Api.loadYears();
+        S.years = (Array.isArray(list) && list.length) ? list : YEARS.slice();
+    } catch (e) { S.years = (S.years && S.years.length) ? S.years : YEARS.slice(); }
+}
+
 async function refreshAssistants() {
     if (!S.user || S.user.role !== 'teacher') return;
     try { S.assistants = await Api.listAssistants(); } catch (e) { S.assistants = S.assistants || []; }
@@ -3141,8 +3231,11 @@ async function refresh() {
     S.materials = data.materials || [];
     S.boards = data.boards || {};
     if (!S.classes.some((c) => c.id === S.classId)) S.classId = S.classes[0] ? S.classes[0].id : '';
-    if (S.user && S.user.role === 'teacher') { await refreshAssistants(); await refreshTypes(); }
-    if (S.user) await refreshPosts();
+    /* القوايم والرسايل بتتنزّل مع بعض في نفس الوقت بدل ما تستنى بعضها */
+    const side = [];
+    if (S.user && S.user.role === 'teacher') side.push(refreshAssistants(), refreshTypes(), refreshYears());
+    if (S.user) side.push(refreshPosts());
+    if (side.length) await Promise.all(side);
     if (S.user && S.user.role === 'student' && S.user.studentId) {
         const st = S.students.find((s) => s.id === S.user.studentId && s.classId === S.user.classId);
         if (st) S.classId = st.classId;
@@ -3219,8 +3312,8 @@ document.addEventListener('click', (ev) => {
         const parts = String(id || '').split('|');
         ui.clsDept = id;
         ui.clsDeptLabel = parts[0] + ' · ' + parts[1];
-        ui.clsYear = parts[0] || YEARS[0];
-        ui.clsType = parts[1] || STU_TYPES[0];
+        ui.clsYear = parts[0] || yearList()[0];
+        ui.clsType = parts[1] || typeList()[0];
         ui.clsName = ''; ui.clsDays = []; ui.clsTime = ''; ui.editClassId = '';
         S.route = '/classes'; location.hash = '#/classes'; render(); return;
     }
@@ -3238,17 +3331,27 @@ document.addEventListener('click', (ev) => {
     if (act === 'noteSave') {
         if (!cls) return;
         const text = String(ui.noteText || '').trim();
+        const st = S.students.find((x) => x.id === id);
+        const before = st ? String(st.note || '') : '';
+        if (st) st.note = text;
+        ui.noteFor = ''; ui.noteText = '';
+        S.err = '';
+        render();
         guard(async () => {
-            await Api.updateStudent(cls.id, id, { note: text });
-            ui.noteFor = ''; ui.noteText = '';
-            await refresh();
+            try {
+                await Api.updateStudent(cls.id, id, { note: text });
+            } catch (e) {
+                if (st) st.note = before;
+                throw e;
+            }
         });
         return;
     }
     if (act === 'logStudent') { ui.logStudent = id; render(); return; }
     if (act === 'logBack') { ui.logStudent = ''; render(); return; }
     if (act === 'logDay') { ui.date = id; S.route = '/attendance'; location.hash = '#/attendance'; render(); return; }
-    if (act === 'pickClass') { S.classId = id; S.ui.date = ''; savePrefs(); render(); return; }
+    if (act === 'toggleDept') { openDept = openDept === id ? null : id; render(); return; }
+    if (act === 'pickClass') { openDept = null; S.classId = id; S.ui.date = ''; savePrefs(); render(); return; }
     if (act === 'openStudents') { S.classId = id; savePrefs(); S.route = '/students'; location.hash = '#/students'; render(); return; }
     if (act === 'toggleAddStudent') { ui.addStudentOpen = !ui.addStudentOpen; ui.editStudentId = ''; render(); return; }
     if (act === 'openAttendance') { S.classId = id; S.ui.date = ''; savePrefs(); S.route = '/attendance'; location.hash = '#/attendance'; render(); return; }
@@ -3348,13 +3451,41 @@ document.addEventListener('click', (ev) => {
         });
         return;
     }
+    if (act === 'openTypes') { S.err = ''; ui.typesOpen = !ui.typesOpen; ui.yearsOpen = false; render(); return; }
+    if (act === 'openYears') { S.err = ''; ui.yearsOpen = !ui.yearsOpen; ui.typesOpen = false; render(); return; }
     if (act === 'delType') {
-        const t = el.getAttribute('data-type') || '';
+        const t = el.getAttribute('data-name') || el.getAttribute('data-type') || '';
+        const list = typeList().slice();
+        if (list.length <= 1) { S.err = 'لازم يفضل نوع واحد على الأقل.'; render(); return; }
+        const inUse = S.classes.filter((c) => typeOf(c) === t).length;
+        const stu = S.students.filter((x) => String(x.type || '') === t).length;
+        if (inUse || stu) {
+            S.err = 'مش هينفع تمسح «' + t + '»: مستخدم في ' + deptWord(inUse) + ' و ' + stuWord(stu) + '. غيّره لنوع تاني الأول وبعدين امسحه.';
+            render(); return;
+        }
         guard(async () => {
-            const list = (S.types || []).filter((x) => x !== t);
-            await Api.saveTypes(list);
-            S.types = list;
-            await refreshTypes();
+            const next = list.filter((x) => x !== t);
+            await Api.saveTypes(next);
+            S.types = next;
+            if (String(ui.clsType || '') === t) ui.clsType = next[0];
+            if (String(ui.stuType || '') === t) ui.stuType = '';
+        });
+        return;
+    }
+    if (act === 'delYear') {
+        const y = el.getAttribute('data-name') || '';
+        const list = yearList().slice();
+        if (list.length <= 1) { S.err = 'لازم تفضل سنة واحدة على الأقل.'; render(); return; }
+        const inUse = S.classes.filter((c) => yearOf(c) === y).length;
+        if (inUse) {
+            S.err = 'مش هينفع تمسح «' + y + '»: عليها ' + deptWord(inUse) + '. غيّر الأقسام دي لسنة تانية الأول وبعدين امسحها.';
+            render(); return;
+        }
+        guard(async () => {
+            const next = list.filter((x) => x !== y);
+            await Api.saveYears(next);
+            S.years = next;
+            if (String(ui.clsYear || '') === y) ui.clsYear = next[0];
         });
         return;
     }
@@ -3378,10 +3509,27 @@ document.addEventListener('click', (ev) => {
         const now = mst && (mst.attendance || {})[mdate];
         /* الدوس على الحالة اللي هو عليها مايشيلهاش: التسجيل بيتغير من «امسح تسجيل اليوم» بس */
         if (now === want) return;
+        /* الشاشة بتتغيّر على طول من غير ما نستنى الشبكة، والكتابة بتحصل في الخلفية */
+        if (mst) {
+            const next = Object.assign({}, mst.attendance || {});
+            if (want) next[mdate] = want; else delete next[mdate];
+            mst.attendance = next;
+        }
+        S.err = '';
+        render();
         guard(async () => {
-            await Api.setMark(cls.id, id, mdate, want);
-            await refresh();
-            await syncBoard(cls.id);
+            try {
+                await Api.setMark(cls.id, id, mdate, want);
+            } catch (e) {
+                const s2 = S.students.find((x) => x.id === id);
+                if (s2) {
+                    const back = Object.assign({}, s2.attendance || {});
+                    if (now) back[mdate] = now; else delete back[mdate];
+                    s2.attendance = back;
+                }
+                throw e;
+            }
+            Promise.resolve(syncBoard(cls.id)).catch(() => {});
         });
         return;
     }
@@ -3424,10 +3572,30 @@ document.addEventListener('click', (ev) => {
         if (!cls) return;
         const cdate = el.getAttribute('data-date');
         S.ui.confirmDay = '';
+        const roster = rosterOf(cls.id);
+        const saved = roster.map((st) => [st.id, (st.attendance || {})[cdate]]);
+        roster.forEach((st) => {
+            const n = Object.assign({}, st.attendance || {});
+            delete n[cdate];
+            st.attendance = n;
+        });
+        S.err = '';
+        render();
         guard(async () => {
-            await Api.clearDay(cls.id, cdate, rosterOf(cls.id));
-            await refresh();
-            await syncBoard(cls.id);
+            try {
+                await Api.clearDay(cls.id, cdate, roster);
+            } catch (e) {
+                saved.forEach((pair) => {
+                    const s2 = S.students.find((x) => x.id === pair[0]);
+                    if (s2) {
+                        const n = Object.assign({}, s2.attendance || {});
+                        if (pair[1]) n[cdate] = pair[1]; else delete n[cdate];
+                        s2.attendance = n;
+                    }
+                });
+                throw e;
+            }
+            Promise.resolve(syncBoard(cls.id)).catch(() => {});
         });
         return;
     }
@@ -3771,8 +3939,8 @@ function runSubmit(kind) {
             const code = randomCode();
             const days = (Array.isArray(ui.clsDays) ? ui.clsDays : []).slice().sort((a, b) => a - b);
             const rec = { id: Api.mode === 'firebase' ? code : uid('c'), name, subject: String(ui.clsSubject || '').trim() || TEACHER.subject, stage: String(ui.clsStage || '').trim() || 'ثانوي', code: code, roster: {} };
-            rec.year = YEARS.indexOf(String(ui.clsYear || '')) >= 0 ? String(ui.clsYear) : YEARS[0];
-            rec.type = STU_TYPES.indexOf(String(ui.clsType || '')) >= 0 ? String(ui.clsType) : STU_TYPES[0];
+            rec.year = yearList().indexOf(String(ui.clsYear || '')) >= 0 ? String(ui.clsYear) : yearList()[0];
+            rec.type = typeList().indexOf(String(ui.clsType || '')) >= 0 ? String(ui.clsType) : typeList()[0];
             if (days.length) rec.days = days;
             if (ui.clsTime) rec.time = String(ui.clsTime);
             if (String(ui.clsExam || '').trim()) rec.examPlace = String(ui.clsExam).trim();
@@ -3910,8 +4078,8 @@ function runSubmit(kind) {
             const days = (Array.isArray(ui.clsDays) ? ui.clsDays : []).slice().sort((a, b) => a - b);
             await Api.updateClass(id, {
                 name: name,
-                year: YEARS.indexOf(String(ui.clsYear || '')) >= 0 ? String(ui.clsYear) : YEARS[0],
-                type: STU_TYPES.indexOf(String(ui.clsType || '')) >= 0 ? String(ui.clsType) : STU_TYPES[0],
+                year: yearList().indexOf(String(ui.clsYear || '')) >= 0 ? String(ui.clsYear) : yearList()[0],
+                type: typeList().indexOf(String(ui.clsType || '')) >= 0 ? String(ui.clsType) : typeList()[0],
                 days: days,
                 time: String(ui.clsTime || ''),
                 subject: String(ui.clsSubject || '').trim() || TEACHER.subject,
@@ -3957,13 +4125,30 @@ function runSubmit(kind) {
     if (kind === 'addType') {
         const t = String(ui.newType || '').trim();
         if (!t) { S.err = 'اكتب اسم النوع.'; render(); return; }
+        const list = typeList().slice();
+        if (list.indexOf(t) >= 0) { S.err = 'النوع ده موجود في القايمة.'; render(); return; }
         guard(async () => {
-            const list = (S.types && S.types.length ? S.types.slice() : STU_TYPES.slice());
-            if (list.indexOf(t) < 0) list.push(t);
+            list.push(t);
             await Api.saveTypes(list);
             S.types = list;
             ui.newType = '';
+            ui.clsType = t;
             await refreshTypes();
+        });
+        return;
+    }
+    if (kind === 'addYear') {
+        const y = String(ui.newYear || '').trim();
+        if (!y) { S.err = 'اكتب اسم السنة.'; render(); return; }
+        const list = yearList().slice();
+        if (list.indexOf(y) >= 0) { S.err = 'السنة دي موجودة في القايمة.'; render(); return; }
+        guard(async () => {
+            list.push(y);
+            await Api.saveYears(list);
+            S.years = list;
+            ui.newYear = '';
+            ui.clsYear = y;
+            await refreshYears();
         });
         return;
     }
@@ -4094,6 +4279,29 @@ function injectStyles() {
         '.f-gate-sub{margin:5px 0 0;font-size:12.5px;font-weight:500;color:var(--f-ink3);letter-spacing:.04em}',
         '@media(max-width:420px){.f-brand-name{font-size:17px}.f-brand-owner{font-size:11.5px}.f-brand{gap:7px}.f-gate-title{font-size:31px}}',
         '.f-chips-bar{margin:0 0 10px;flex-wrap:wrap;gap:6px}',
+                '.f-tree{margin:0 0 8px}',
+        '.f-tree-bar{display:flex;gap:8px;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:1px 0 2px}',
+        '.f-tree-bar::-webkit-scrollbar{display:none}',
+        '.f-tree-dept{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;background:var(--f-card);border:1px solid var(--f-line);border-radius:999px;padding:6px 12px;font:inherit;cursor:pointer;color:var(--f-ink)}',
+        '.f-tree-dept.is-on{border-color:var(--f-blue);background:var(--f-blue-soft)}',
+        '.f-tree-k{font-size:11px;font-weight:700;color:var(--f-ink3)}',
+        '.f-tree-dept-name{font-size:13.5px;font-weight:800;color:var(--f-ink)}',
+        '.f-tree-dept-n{font-size:11px;font-weight:700;color:var(--f-ink3);background:var(--f-bg);border-radius:20px;padding:1px 7px}',
+        '.f-tree-caret{font-size:10px;color:var(--f-ink3);line-height:1}',
+                '.f-tree-panel{margin-top:6px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}',
+        '.f-tree-grp{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%;background:var(--f-card);border:1px solid var(--f-line);border-radius:999px;padding:6px 12px;font:inherit;cursor:pointer;text-align:start;color:var(--f-ink)}',
+        '.f-tree-grp.is-on{border-color:var(--f-blue);background:var(--f-blue-soft)}',
+        '.f-tree-name{font-size:13.5px;font-weight:700;color:var(--f-ink);white-space:nowrap}',
+        '.f-tree-days{font-size:11.5px;font-weight:600;color:var(--f-ink3);white-space:nowrap}',
+        '.f-tree-n{flex:0 0 auto;font-size:11px;font-weight:700;color:var(--f-ink3);background:var(--f-bg);border-radius:20px;padding:1px 7px}',
+        '.f-tree-add{display:inline-flex;align-items:center;justify-content:center;border:1px dashed var(--f-line);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:700;color:var(--f-blue);text-decoration:none}',
+        '.f-form-row.has-open > .f-field{flex:1 0 100%;min-width:100%}',
+        '.f-pick-row{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap}',
+        '.f-pick-row .f-input{flex:1 1 0;min-width:0}',
+        '.f-pick-row .f-btn{flex:0 0 auto;white-space:nowrap}',
+        '.f-pick-manage{margin-top:8px;background:var(--f-bg);border:1px solid var(--f-line);border-radius:12px;padding:8px 10px}',
+        '.f-pick-manage .f-chips{margin:0 0 8px}',
+        '.f-pick-manage .f-hint{margin-top:6px;display:block}',
         '.f-chip-n{display:inline-block;margin-inline-start:6px;min-width:17px;padding:0 5px;border-radius:9px;background:rgba(37,99,235,.14);font-size:11px;line-height:17px;text-align:center}',
         '.f-chip-add{text-decoration:none;border-style:dashed;color:#0f6b63;flex:0 0 auto}',
         '@media(max-width:760px){.f-tabs{flex-wrap:wrap;overflow:visible}.f-tab{padding:0 9px;font-size:12.5px}}',
@@ -4253,7 +4461,7 @@ function injectStyles() {
         '}',
         '@media print{',
         'html,body{background:#fff!important}',
-        '.f-top,.f-tabs,.f-chips-bar,.f-sectionbar,.f-share,.f-form,.f-search,.f-add-btn,.f-logout,.f-foot,.f-nudge,.f-btn,.f-link,.f-stu-actions,.f-dash-actions{display:none!important}',
+        '.f-top,.f-tabs,.f-tree,.f-chips-bar,.f-sectionbar,.f-share,.f-form,.f-search,.f-add-btn,.f-logout,.f-foot,.f-nudge,.f-btn,.f-link,.f-stu-actions,.f-dash-actions{display:none!important}',
         '.f-app{background:#fff!important;padding:0!important}',
         '.f-main{max-width:none!important;margin:0!important;padding:0!important}',
         '.f-print-head{display:block!important;margin:0 0 6mm;border-bottom:2px solid #1a1917;padding-bottom:3mm}',
@@ -4270,7 +4478,28 @@ function injectStyles() {
         '.f-parent{max-width:none!important;padding:0!important}',
         '.f-parent-head,.f-parent-skills{border:1px solid #ddd3c2!important}',
         '@page{size:A4;margin:14mm}',
-        '}'
+        '}',
+        /* ===== لمسة الشكل: ألوان دافية، تبويبات أوفر، أزرار أنضف ===== */
+        '.f-tabs{gap:4px 5px;padding:0 0 8px}',
+        '.f-tab{min-height:36px;padding:0 10px;font-size:12.5px;border-radius:9px}',
+        '.f-tab[aria-current="page"]{background:#fffdf9;box-shadow:0 1px 2px rgba(26,25,23,.10)}',
+        '@media(max-width:760px){.f-tab{min-height:33px;padding:0 7px;font-size:11.8px}}',
+        '.f-add-btn{display:inline-flex;align-items:center;justify-content:center;width:auto;margin:0 0 12px;padding:0 18px;min-height:42px;border:0;border-radius:11px;background:var(--f-blue);color:#fff;font:inherit;font-size:14.5px;font-weight:700;cursor:pointer}',
+        '.f-add-btn:hover{background:var(--f-blue-dark)}',
+        '.f-stu-actions .f-btn-sm{min-height:32px;padding:4px 10px;font-size:12px}',
+        '.f-card{box-shadow:0 1px 3px rgba(26,25,23,.06),0 8px 22px -16px rgba(26,25,23,.20)}',
+        '.f-row{border-bottom-color:#efe8da}',
+        '.f-btn-quiet{background:#f4efe4;border-color:#e6ddcc;color:var(--f-ink2)}',
+        '.f-seg-btn{border-color:#e6ddcc;background:#fffdf9}',
+        '.f-input,.f-field input,.f-field select{background:#fffdf9}',
+        '.f-empty{font-size:13.5px;color:var(--f-ink3);background:#fbf7ee;border:1px dashed var(--f-line);border-radius:12px;padding:14px;text-align:center}',
+        '.f-stu-actions{justify-content:flex-end}',
+        /* صفوف الرئيسية: زجزاج نضيف على الموبايل، وفواصل واضحة على الكمبيوتر */
+        '.f-home-acts{flex:0 0 auto;margin-inline-start:auto}',
+        '.f-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}',
+        '.f-actions .f-btn{flex:0 0 auto}',
+        '.f-form-row > .f-btn,.f-form-row > .f-actions,.f-form-row > .f-field > .f-btn{flex:0 0 auto}',
+        '@media(min-width:900px){.f-home-row:nth-child(even){background:none;border-radius:0}.f-home-row{padding:12px 2px;margin:0}.f-home-name{flex:1 1 240px;max-width:100%}.f-log-cta{flex-direction:row}.f-log-cta .f-btn{width:auto}.f-home-head{justify-content:flex-start}}'
     ].join('');
     document.head.appendChild(el);
 }
