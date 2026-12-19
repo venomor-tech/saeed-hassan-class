@@ -1236,6 +1236,7 @@ function banLabel(raw) {
 const PERMS = [
     ['students', 'يضيف ويعدل الطلبة'],
     ['attendance', 'يسجل الحضور'],
+    ['homework', 'يسجل الواجب'],
     ['grades', 'يدخل الدرجات'],
     ['files', 'يضيف ملفات ولينكات'],
     ['sections', 'يضيف ويعدل الأقسام'],
@@ -1295,6 +1296,37 @@ function hwOf(st, date) {
     if (!st) return '';
     const m = st.hw || {};
     return m[date] || '';
+}
+/* حصيلة الواجب: عمل كام مرة، ولا كام مرة، وآخر يوم اتسجل */
+function hwTally(st) {
+    const m = (st && st.hw) || {};
+    const days = Object.keys(m).sort();
+    let y = 0;
+    let n = 0;
+    days.forEach((d) => {
+        if (m[d] === 'y') y++;
+        else if (m[d] === 'n') n++;
+    });
+    const last = days.length ? days[days.length - 1] : '';
+    return { y: y, n: n, total: y + n, days: days, last: last, lastVal: last ? m[last] : '' };
+}
+/* اللي فات الطالب: غياب، تأخير، أو واجب ما اتعملش — الأحدث الأول */
+function missedOf(st, limit) {
+    const out = [];
+    const att = (st && st.attendance) || {};
+    const hw = (st && st.hw) || {};
+    Object.keys(att).forEach((d) => {
+        if (att[d] === 'a') out.push({ date: d, why: 'غياب', kind: 'a' });
+        else if (att[d] === 'l') out.push({ date: d, why: 'تأخير', kind: 'l' });
+    });
+    Object.keys(hw).forEach((d) => {
+        if (hw[d] !== 'n') return;
+        const hit = out.find((x) => x.date === d);
+        if (hit) hit.why = hit.why + ' وواجب ما اتعملش';
+        else out.push({ date: d, why: 'واجب ما اتعملش', kind: 'a' });
+    });
+    out.sort((a, b) => (a.date < b.date ? 1 : (a.date > b.date ? -1 : 0)));
+    return limit ? out.slice(0, limit) : out;
 }
 function groupDaysText(c) {
     const ds = classDays(c);
@@ -1397,7 +1429,7 @@ function shell() {
     }
     const isStudent = S.user.role === 'student';
     return '<div class="f-app">' + topbar(isStudent) + (isStudent ? '' : sectionBar()) + tabs(isStudent) +
-        '<main class="f-main">' + errBar() + view() + '</main>' + footer() + printFoot() + '</div>';
+        '<main class="f-main">' + errBar() + undoBar() + view() + '</main>' + footer() + printFoot() + '</div>';
 }
 
 function brandLockup() {
@@ -1456,6 +1488,31 @@ function errBar() {
     return '<div class="f-errbar" role="alert">' + esc(S.err) + '</div>';
 }
 
+/* تسجيل غلط بيوصل لولي الأمر. الشريط ده بيدي فرصة ترجع باللي عملته */
+let undoTimer = null;
+function pushUndo(kind, sid, date, prev, next, name) {
+    const token = uid('u');
+    S.ui.undo = { token: token, kind: kind, sid: sid, date: date, prev: prev || '', next: next || '', name: name || '' };
+    if (undoTimer) clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => {
+        undoTimer = null;
+        if (S.ui && S.ui.undo && S.ui.undo.token === token) {
+            S.ui.undo = null;
+            render();
+        }
+    }, 6000);
+}
+function undoBar() {
+    const u = S.ui && S.ui.undo;
+    if (!u) return '';
+    const label = u.kind === 'hw'
+        ? (u.next === 'y' ? 'واجب: عمل' : 'واجب: ما عملش')
+        : (MARK_LABEL[u.next] || 'مسح التسجيل');
+    return '<div class="f-undo" role="status">' +
+        '<span>تم تسجيل «' + esc(label) + '» — ' + esc(u.name) + '</span>' +
+        '<button type="button" class="f-undo-btn" data-act="undoMark">تراجع</button></div>';
+}
+
 /* مفيش رسالة إنجليزي من Firebase توصل لصاحب الموقع */
 function friendlyError(e) {
     const raw = String((e && (e.code || e.message)) || '');
@@ -1496,14 +1553,65 @@ const CLOUD_MAX_BYTES = 10 * 1024 * 1024;
 const CLOUD_OK_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
 
 /* الفحص ده في التطبيق، مش في إعدادات Cloudinary */
+function fileSizeText(b) {
+    const n = Number(b) || 0;
+    if (n >= 1024 * 1024) return (Math.round((n / (1024 * 1024)) * 10) / 10) + ' ميجا';
+    if (n >= 1024) return Math.round(n / 1024) + ' كيلو';
+    return n + ' بايت';
+}
+
+/* شريط الرفع بيتحرك في مكانه، من غير ما الشاشة كلها تترسم من الأول */
+function setUploadPct(pct) {
+    const v = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+    const bar = document.querySelector('.f-progress[data-up]');
+    if (bar) {
+        bar.setAttribute('aria-valuenow', String(v));
+        const sp = bar.firstElementChild;
+        if (sp) sp.style.width = v + '%';
+    }
+    const txt = document.querySelector('[data-uppct]');
+    if (txt) txt.textContent = v + '٪';
+}
+
 function cloudFileProblem(file) {
     if (!file) return 'اختار ملف الأول.';
     const type = String(file.type || '').toLowerCase();
     const name = String(file.name || '').toLowerCase();
     const okType = CLOUD_OK_TYPES.indexOf(type) >= 0 || /\.(pdf|jpe?g|png)$/.test(name);
     if (!okType) return 'الملف لازم يكون PDF أو صورة (JPG أو PNG).';
-    if (Number(file.size || 0) > CLOUD_MAX_BYTES) return 'الملف كبير على الرفع. صغّر الملف أو قسّمه، وبعدين جرّب تاني.';
+    if (Number(file.size || 0) > CLOUD_MAX_BYTES) {
+        return 'الملف كبير (' + fileSizeText(file.size) + ')، والرفع المباشر بيقبل لحد 10 ميجا. ارفعه على Drive والصق اللينك في «ضيف ملف أو لينك» تحت.';
+    }
     return '';
+}
+
+/* الملفات: بنحوّل اللينك لتحميل حقيقي بدل ما يفتح صفحة المستضيف */
+function downloadName(m) {
+    const t = String((m && m.title) || 'ملف').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() || 'ملف';
+    const src = String((m && m.url) || '');
+    const ext = (src.match(/\.([a-z0-9]{2,5})(?:\?|#|$)/i) || [])[1] || '';
+    return ext ? t + '.' + ext.toLowerCase() : t;
+}
+function downloadHref(m) {
+    const u = fixUrl((m && m.url) || '');
+    if (/res\.cloudinary\.com/.test(u) && u.indexOf('/upload/') >= 0) {
+        /* Cloudinary بترجّع الملف كتحميل لما نحط fl_attachment، وبتحافظ على اسم الملف الأصلي */
+        return u.replace('/upload/', '/upload/fl_attachment/');
+    }
+    const dv = u.match(/drive\.google\.com\/file\/d\/([^/?#]+)/);
+    if (dv) return 'https://drive.google.com/uc?export=download&id=' + dv[1];
+    return u;
+}
+function isDownloadable(m) {
+    const u = fixUrl((m && m.url) || '');
+    return (/res\.cloudinary\.com/.test(u) && u.indexOf('/upload/') >= 0) || /drive\.google\.com\/file\/d\//.test(u);
+}
+function fileButton(m, small) {
+    const cls = 'f-btn f-btn-primary f-btn-sm f-btn-inline' + (small ? '' : '');
+    if (isDownloadable(m)) {
+        return '<a class="' + cls + '" href="' + esc(downloadHref(m)) + '" download="' + esc(downloadName(m)) + '" rel="noreferrer">تحميل</a>';
+    }
+    return '<a class="' + cls + '" href="' + esc(fixUrl(m.url)) + '" target="_blank" rel="noreferrer">فتح</a>';
 }
 
 function cloudinaryOn() {
@@ -1515,6 +1623,13 @@ function cloudinaryUrl() {
 }
 
 /* رفع مباشر على Cloudinary من غير أي SDK ومن غير أي سر في الصفحة */
+let upXhr = null;
+function cancelCloudinaryUpload() {
+    if (!upXhr) return false;
+    try { upXhr.abort(); } catch (e) { /* already gone */ }
+    upXhr = null;
+    return true;
+}
 function cloudinaryUpload(file, onPct) {
     return new Promise((resolve, reject) => {
         const form = new FormData();
@@ -1532,6 +1647,7 @@ function cloudinaryUpload(file, onPct) {
         xhr.onload = () => {
             let data = null;
             try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) { data = null; }
+            upXhr = null;
             if (xhr.status >= 200 && xhr.status < 300 && data && data.secure_url) {
                 if (onPct) onPct(100);
                 resolve({ url: data.secure_url, publicId: data.public_id || '' });
@@ -1541,7 +1657,10 @@ function cloudinaryUpload(file, onPct) {
             err.code = 'cloudinary/' + ((data && data.error && data.error.http_code) || xhr.status || 'unknown');
             reject(err);
         };
-        xhr.onerror = () => { const e = new Error('network'); e.code = 'network-request-failed'; reject(e); };
+        upXhr = xhr;
+        xhr.timeout = 180000;
+        xhr.onabort = () => { upXhr = null; const e = new Error('cancelled'); e.code = 'cancelled'; reject(e); };
+        xhr.onerror = () => { upXhr = null; const e = new Error('network'); e.code = 'network-request-failed'; reject(e); };
         xhr.ontimeout = () => { const e = new Error('timeout'); e.code = 'network-request-failed'; reject(e); };
         xhr.send(form);
     });
@@ -1658,6 +1777,7 @@ function viewHome() {
     const offDay = days.length > 0 && lastIso !== today;
     const g = groupLine(cls);
     const canAtt = canDo('attendance');
+    const canHw = canDo('homework');
     const canGrades = canDo('grades');
     const canMsg = true;
 
@@ -1697,13 +1817,16 @@ function viewHome() {
             '<div class="f-home-name"><span class="f-row-name">' + esc(st.name) + '</span>' +
             (state ? '<span class="f-row-state is-' + esc(m || prev) + '">' + esc(state) + '</span>' : '') + '</div>' +
             '<div class="f-home-acts">' +
-            (canAtt
-                ? '<span class="f-seg">' + ['p', 'l', 'a'].map((k) =>
+            (canAtt || canHw
+                ? '<span class="f-seg">' +
+                  (canAtt ? ['p', 'l', 'a'].map((k) =>
                     '<button type="button" class="f-seg-btn is-' + k + (m === k ? ' is-on' : '') + '" data-act="mark" data-id="' + esc(st.id) + '" data-mark="' + k + '" data-date="' + esc(today) + '">' + MARK_LABEL[k] + '</button>'
-                  ).join('') +
-                  '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">واجب</button>' +
-                  '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">لا</button>' +
-                  noteBtn +
+                  ).join('') : '') +
+                  (canHw
+                    ? '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">واجب</button>' +
+                      '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">لا</button>'
+                    : (hwv ? '<span class="f-pill is-' + (hwv === 'y' ? 'p' : 'a') + '">واجب: ' + (hwv === 'y' ? 'عمل' : 'لا') + '</span>' : '')) +
+                  (canAtt ? noteBtn : (hasNote ? '<button type="button" class="f-seg-btn is-note has-note" data-act="noteShow" data-id="' + esc(st.id) + '">ملاحظة</button>' : '')) +
                   '</span>'
                 : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>' + (hasNote ? '<button type="button" class="f-seg-btn is-note has-note" data-act="noteShow" data-id="' + esc(st.id) + '">ملاحظة</button>' : '')) +
             (canGrades ? btn('الدرجة', 'homeGrade', { id: st.id }, 'quiet', true) : '') +
@@ -2494,7 +2617,7 @@ function viewAttendance() {
                   ).join('')
                 : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>';
             const hwv = hwOf(st, date);
-            const hwSeg = canDo('attendance')
+            const hwSeg = canDo('homework')
                 ? '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">واجب</button>' +
                   '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">لا</button>'
                 : (hwv ? '<span class="f-pill is-' + (hwv === 'y' ? 'p' : 'a') + '">واجب: ' + (hwv === 'y' ? 'عمل' : 'لا') + '</span>' : '');
@@ -2691,7 +2814,7 @@ function viewFiles() {
         return '<li class="f-file"><span class="f-file-icon">' + esc(linkIcon(kk)) + '</span>' +
             '<span class="f-row-main"><span class="f-row-name">' + esc(m.title) + '</span>' +
             '<span class="f-row-sub">' + esc(kk) + (isTeacher ? ' · يشوفه: ' + esc(audienceLabel(m.audience, rosterOf(cls.id))) : '') + '</span></span>' +
-            '<a class="f-btn f-btn-primary f-btn-sm f-btn-inline" href="' + esc(fixUrl(m.url)) + '" target="_blank" rel="noreferrer">افتح</a>' +
+            fileButton(m) +
             (isTeacher ? '<span class="f-row-actions">' + btn('مين يشوف', 'openAudience', { kind: 'file', id: m.id }, 'quiet', true) + del + '</span>' : '') + '</li>';
     }).join('') + '</ul>' : empty(isTeacher ? 'مافيش ملفات لسه. ضيف أول واحد من تحت.' : 'المدرس لسه ماضافش ملفات للمجموعة دي.');
 
@@ -2710,19 +2833,28 @@ function viewFiles() {
         (ui.fileMsg ? '<p class="' + (ui.fileErr ? 'f-err' : 'f-ok') + '">' + esc(ui.fileMsg) + '</p>' : '') +
         '</form>') : '';
 
-    const cloudUp = isTeacher && canWriteFiles && cloudinaryOn() ? card(sec('ارفع ملف من الجهاز', 'PDF أو صورة — بيتحفظ في ملفات المجموعة') +
+    const pickedLabel = ui.file ? (String(ui.file.name || 'الملف') + ' · ' + fileSizeText(ui.file.size)) : '';
+    const cloudUp = isTeacher && canWriteFiles && cloudinaryOn() ? card(sec('ارفع ملف من الجهاز', 'PDF أو صورة') +
+        '<p class="f-dest">هيتحفظ في: ملفات <strong>' + esc(className(cls)) + '</strong> · ' + esc(deptLabel(cls)) +
+        ' — وتشوفه المجموعة دي بس.</p>' +
         '<form class="f-form" data-submit="uploadCloud">' +
         '<label class="f-field"><span class="f-field-label">اسم الملف</span>' +
         '<input class="f-input" data-model="fileTitle" value="' + esc(ui.fileTitle || '') + '" placeholder="مثال: مذكرة النحو — الوحدة الأولى"></label>' +
-        '<label class="f-field"><span class="f-field-label">الملف</span>' +
-        '<input class="f-input" type="file" accept="application/pdf,image/*" data-model="filePick"></label>' +
+        (S.busy
+            ? ''
+            : '<label class="f-field"><span class="f-field-label">الملف</span>' +
+              '<input class="f-input" type="file" accept="application/pdf,image/*" data-model="filePick"></label>' +
+              (pickedLabel ? '<p class="f-picked">الملف المختار: <strong>' + esc(pickedLabel) + '</strong></p>' : '')) +
         '<div class="f-chips" role="group" aria-label="نوع الملف">' + KINDS.map((k) =>
             '<button type="button" class="f-chip' + ((ui.fileKind || KINDS[0]) === k ? ' is-on' : '') + '" data-act="pickKind" data-kind="' + esc(k) + '">' + esc(k) + '</button>'
         ).join('') + '</div>' +
         (S.busy
-            ? '<div class="f-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Number(ui.upPct || 0) + '"><span style="width:' + Number(ui.upPct || 0) + '%"></span></div>' +
-              '<p class="f-hint">بيرفع… ' + Number(ui.upPct || 0) + '٪</p>'
-            : '<button type="button" data-act="submit" class="f-btn f-btn-primary">ارفع الملف</button>') +
+            ? '<p class="f-picked f-picked-bar"><strong>' + esc(pickedLabel || 'الملف') + '</strong>' +
+              '<span class="f-up-pct" data-uppct>' + Number(ui.upPct || 0) + '٪</span></p>' +
+              '<div class="f-progress" data-up role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Number(ui.upPct || 0) + '"><span style="width:' + Number(ui.upPct || 0) + '%"></span></div>' +
+              '<div class="f-up-row"><button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="cancelUpload">إلغاء الرفع</button></div>'
+            : '<div class="f-up-row"><button type="button" data-act="submit" class="f-btn f-btn-primary">ارفع الملف</button>' +
+              (ui.fileErr && ui.file ? '<button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="retryUpload">جرّب تاني</button>' : '') + '</div>') +
         (ui.fileMsg ? '<p class="' + (ui.fileErr ? 'f-err' : 'f-ok') + '">' + esc(ui.fileMsg) + '</p>' : '') +
         '</form>') : '';
 
@@ -2915,6 +3047,12 @@ function viewParent(payload) {
         '<div><span>التأخير</span><strong>' + esc(d.lt) + '</strong></div>' +
         '<div><span>المتوسط</span><strong>' + (Number(d.g) < 0 ? '—' : esc(d.g) + '٪') + '</strong></div>' +
         '</div>' +
+        (d.hw && (Number(d.hw.y) + Number(d.hw.n)) > 0
+            ? '<p class="f-parent-rank">الواجب: عمل <bdi>' + esc(d.hw.y) + '</bdi> من <bdi>' + esc(Number(d.hw.y) + Number(d.hw.n)) + '</bdi> يوم</p>'
+            : '') +
+        (d.mi
+            ? '<p class="f-parent-rank is-warn">آخر حاجة فاتته: ' + esc(d.mi[1]) + ' يوم ' + esc(fmtIso(d.mi[0])) + '</p>'
+            : (Number(d.m) > 0 ? '<p class="f-parent-rank">مفيش حاجة فاتته</p>' : '')) +
         (grades.length
             ? '<table class="f-table"><thead><tr><th>التقييم</th><th>الدرجة</th><th>النسبة</th></tr></thead><tbody>' +
               grades.map((g) => '<tr><td>' + esc(g[0]) + '</td><td><bdi dir="ltr">' + esc(g[1]) + ' / ' + esc(g[2]) + '</bdi></td><td>' + (Number(g[2]) > 0 ? Math.round((Number(g[1]) / Number(g[2])) * 100) : 0) + '٪</td></tr>').join('') +
@@ -2965,6 +3103,8 @@ function buildParentSnapshot(st, cls) {
         .map((m) => ({ t: m.title, k: m.kind || linkKind(m.url), u: m.url }));
     const marks = st.attendance || {};
     const days = Object.keys(marks).sort().slice(-10).map((d) => [d, marks[d] || '']);
+    const hwt = hwTally(st);
+    const miss = missedOf(st, 5);
     return {
         name: st.name, className: cls.name, subject: cls.subject || '',
         group: groupLine(cls) || '', teacher: TEACHER.name,
@@ -2975,11 +3115,15 @@ function buildParentSnapshot(st, cls) {
         skills: SKILLS.map((k) => [k.short, skillPct(Number(sk[k.key]) || 0)]),
         note: String(st.note || '').slice(0, 300),
         files: files, days: days, msgs: (st.parentMsgs || []).slice(-10),
+        hw: { y: hwt.y, n: hwt.n, today: hwOf(st, todayIso()), last: hwt.last ? [hwt.last, hwt.lastVal] : null },
+        miss: miss.length ? [miss[0].date, miss[0].why] : null,
+        missed: miss.map((x) => [x.date, x.why]),
         type: st.type || '', sphone: st.sphone || '', gphone: st.phone || '',
         teacherPhone: cls.teacherPhone || '', waGroup: cls.waGroup || '', payUrl: cls.payUrl || '',
         examPlace: cls.examPlace || '', altName: cls.altName || '',
         daily: msgFor(cls, todayIso()), dailyDate: todayIso(),
         msgs: msgDaysShown(cls).slice(0, 5).map((d) => [d, msgFor(cls, d)]),
+        dayMsgs: msgDaysShown(cls).slice(0, 5).map((d) => [d, msgFor(cls, d)]),
         updated: todayIso()
     };
 }
@@ -3013,8 +3157,12 @@ function shortWhen(iso) {
 }
 
 function parentShareText(p) {
+    const hw = p && p.hw;
+    const hwTotal = hw ? Number(hw.y) + Number(hw.n) : 0;
     return 'تقرير ' + p.name + ' — ' + (p.className || '') + '\n' +
         'الحضور ' + (Number(p.marked) > 0 ? p.rate + '٪' : '—') + ' · غياب ' + p.absent + ' · تأخير ' + p.late + '\n' +
+        (hwTotal > 0 ? 'الواجب: عمل ' + hw.y + ' من ' + hwTotal + ' يوم\n' : '') +
+        (p.miss ? 'آخر حاجة فاتته: ' + p.miss[1] + ' يوم ' + shortWhen(p.miss[0]) + '\n' : (Number(p.marked) > 0 ? 'مفيش حاجة فاتته\n' : '')) +
         'المتوسط ' + (Number(p.avg) < 0 ? '—' : p.avg + '٪') + '\n' + TEACHER.name;
 }
 
@@ -3028,7 +3176,8 @@ function parentLinkFromSnapshot(p) {
         ty: p.type || '', sp: p.sphone || '', gp: p.gphone || '', tp: p.teacherPhone || '',
         lg: p.last || null,
         wa: p.waGroup || '', py: p.payUrl || '', ex: p.examPlace || '',
-        dy: p.daily || '', dd: p.dailyDate || '', ms: p.msgs || []
+        dy: p.daily || '', dd: p.dailyDate || '', ms: p.msgs || [],
+        hw: p.hw || null, mi: p.miss || null
     });
 }
 
@@ -3060,6 +3209,12 @@ function viewParentHome() {
         '<div><span>المتوسط</span><strong>' + (Number(p.avg) < 0 ? '—' : esc(p.avg) + '٪') + '</strong></div>' +
         '</div>' +
         (p.last ? '<p class="f-parent-rank">آخر درجة: ' + esc(p.last[0]) + ' — <bdi dir="ltr">' + esc(String(p.last[1])) + ' / ' + esc(String(p.last[2])) + '</bdi></p>' : '') +
+        (p.hw && (Number(p.hw.y) + Number(p.hw.n)) > 0
+            ? '<p class="f-parent-rank">الواجب: عمل <bdi>' + esc(p.hw.y) + '</bdi> من <bdi>' + esc(Number(p.hw.y) + Number(p.hw.n)) + '</bdi> يوم</p>'
+            : '') +
+        (p.miss
+            ? '<p class="f-parent-rank is-warn">آخر حاجة فاتته: ' + esc(p.miss[1]) + ' يوم ' + esc(fmtIso(p.miss[0])) + '</p>'
+            : (Number(p.marked) > 0 ? '<p class="f-parent-rank">مفيش حاجة فاتته</p>' : '')) +
         (Number(p.rankOf) > 0 && Number(p.rank) > 0
             ? '<p class="f-parent-rank">الترتيب في المجموعة: ' + esc(p.rank) + ' من ' + esc(p.rankOf) + '</p>'
             : '') +
@@ -3090,8 +3245,9 @@ function viewParentHome() {
             '</ul></div>' : '') +
         (files.length ? '<div class="f-parent-skills"><span class="f-parent-subhead">ملفات المجموعة</span><ul class="f-list">' +
             files.map((f) => '<li class="f-file"><span class="f-file-icon">' + esc(linkIcon(f.k || linkKind(f.u))) + '</span>' +
-                '<a class="f-row-main" href="' + esc(fixUrl(f.u)) + '" target="_blank" rel="noreferrer"><span class="f-row-name">' + esc(f.t) + '</span>' +
-                '<span class="f-hint" dir="ltr">' + esc(f.u) + '</span></a></li>').join('') + '</ul></div>' : '') +
+                '<span class="f-row-main"><span class="f-row-name">' + esc(f.t) + '</span>' +
+                '<span class="f-row-sub">' + esc(f.k || linkKind(f.u)) + '</span></span>' +
+                fileButton({ title: f.t, url: f.u, kind: f.k }, true) + '</li>').join('') + '</ul></div>' : '') +
         (p.note ? '<div class="f-parent-note"><span>ملاحظة المدرس</span><p>' + esc(p.note) + '</p></div>' : '') +
         '<div class="f-share">' +
         '<a class="f-btn f-btn-primary f-btn-inline" href="' + esc(wa) + '" target="_blank" rel="noreferrer">ابعت على واتساب</a>' +
@@ -3144,6 +3300,29 @@ function parentAccountCard(st, cls) {
 }
 
 /* ============================= 20. STUDENT ============================ */
+/* واجب الطالب بعينه: النهاردة، والحصيلة، واللي فاته */
+function homeworkCard(st) {
+    const t = hwTally(st);
+    const today = todayIso();
+    const tv = hwOf(st, today);
+    const all = missedOf(st);
+    const shown = all.slice(0, 4);
+    const todayLine = tv === 'y' ? 'عملت واجب النهاردة' : (tv === 'n' ? 'واجب النهاردة ما اتعملش' : 'المدرس لسه ما سجّلش واجب النهاردة');
+    return card(sec('واجبي', t.total ? t.total + ' يوم متسجل' : '') +
+        '<p class="f-hw-today is-' + (tv || 'none') + '"><strong>' + esc(todayLine) + '</strong>' +
+        '<span>' + esc(longDateFull(fromIso(today))) + '</span></p>' +
+        (t.total
+            ? '<p class="f-hint">عملت الواجب <strong>' + t.y + '</strong> مرة، وما عملتوش <strong>' + t.n + '</strong> مرة.' +
+              (t.last ? ' آخر يوم: ' + esc(fmtIso(t.last)) + '.' : '') + '</p>'
+            : '<p class="f-hint">لسه مفيش أيام واجب متسجلة. أول ما المدرس يسجل، هتلاقيها هنا.</p>') +
+        (shown.length
+            ? '<div class="f-sec"><h2 class="f-sec-title">اللي فاتني</h2><span class="f-sec-hint">' + all.length + ' يوم</span></div>' +
+              '<ul class="f-list">' + shown.map((x) =>
+                '<li class="f-row"><span class="f-row-name">' + esc(fmtIso(x.date)) + '</span>' +
+                '<span class="f-pill is-' + x.kind + '">' + esc(x.why) + '</span></li>').join('') + '</ul>' +
+              (all.length > shown.length ? '<p class="f-hint">وفيه كمان ' + (all.length - shown.length) + ' يوم قبل كده.</p>' : '')
+            : '<p class="f-p">مفيش حاجة فاتتك. كمّل كده.</p>'));
+}
 function lastGradeCard(student, seeGrades, mine) {
     if (!seeGrades) return '';
     const last = (mine || [])[mine.length - 1];
@@ -3203,6 +3382,7 @@ function viewStudent() {
         (!allowed ? card('<p class="f-p">المدرس لسه مفتحش لك درجاتك وحضورك في المجموعة دي. كلّمه لو في حاجة.</p>') : '') +
         (stats ? '<div class="f-stats">' + stats + '</div>' : '') +
         lastGradeCard(student, seeGrades, mine) +
+        (seeAtt ? homeworkCard(student) : '') +
         sectionLinksCard(myClass) +
         phonesCard(student, myClass) +
         (seeSkills && list.length ? card(sec('مستواي في اللغة', 'من المدرس') + skillBars(list.map((k) => ({ label: k.label, pct: skillPct(k.v) }))) +
@@ -3224,7 +3404,7 @@ function viewStudent() {
             ? '<ul class="f-list">' + files.map((m) =>
                 '<li class="f-file"><span class="f-file-icon">' + esc(linkIcon(m.kind || linkKind(m.url))) + '</span><span class="f-row-main"><span class="f-row-name">' + esc(m.title) + '</span>' +
                 '<span class="f-row-sub">' + esc(m.kind || linkKind(m.url)) + '</span></span>' +
-                '<a class="f-btn f-btn-quiet f-btn-sm f-btn-inline" href="' + esc(fixUrl(m.url)) + '" target="_blank" rel="noreferrer">افتح</a></li>').join('') + '</ul>'
+                fileButton(m) + '</li>').join('') + '</ul>'
             : empty('المدرس لسه ماضافش ملفات.')) +
             '<a class="f-link" href="#/files">كل الملفات</a>') +
         privacyLink();
@@ -3367,8 +3547,48 @@ document.addEventListener('click', (ev) => {
     if (act === 'noteCancel') { ui.noteFor = ''; ui.noteText = ''; render(); return; }
     if (act === 'noteShow') { ui.noteOpen = id; ui.noteFor = ''; render(); return; }
     if (act === 'noteHide') { ui.noteOpen = ''; render(); return; }
+    if (act === 'retryUpload') {
+        if (!S.ui.file) { S.ui.fileMsg = 'اختار الملف الأول.'; S.ui.fileErr = true; render(); return; }
+        runSubmit('uploadCloud');
+        return;
+    }
+    if (act === 'cancelUpload') {
+        const stopped = cancelCloudinaryUpload();
+        S.ui.fileMsg = stopped ? 'بيتوقف…' : 'مفيش رفع شغال دلوقتي.';
+        S.ui.fileErr = false;
+        render();
+        return;
+    }
+    if (act === 'undoMark') {
+        const u = ui.undo;
+        ui.undo = null;
+        if (undoTimer) { clearTimeout(undoTimer); undoTimer = null; }
+        if (!u) { render(); return; }
+        const ust = S.students.find((x) => x.id === u.sid);
+        if (!ust) { render(); return; }
+        if (u.kind === 'hw') {
+            const backHw = Object.assign({}, ust.hw || {});
+            if (u.prev) backHw[u.date] = u.prev; else delete backHw[u.date];
+            ust.hw = backHw;
+            render();
+            guard(async () => {
+                await Api.setHw(cls.id, u.sid, u.date, u.prev || '');
+                Promise.resolve(syncBoard(cls.id)).catch(() => {});
+            });
+        } else {
+            const backAtt = Object.assign({}, ust.attendance || {});
+            if (u.prev) backAtt[u.date] = u.prev; else delete backAtt[u.date];
+            ust.attendance = backAtt;
+            render();
+            guard(async () => {
+                await Api.setMark(cls.id, u.sid, u.date, u.prev || '');
+                Promise.resolve(syncBoard(cls.id)).catch(() => {});
+            });
+        }
+        return;
+    }
     if (act === 'hw') {
-        if (!cls) return;
+        if (!cls || !canDo('homework')) return;
         const hdate = el.getAttribute('data-date');
         const want = el.getAttribute('data-hw');
         const hst = S.students.find((x) => x.id === id);
@@ -3378,6 +3598,7 @@ document.addEventListener('click', (ev) => {
         const next = Object.assign({}, hst.hw || {});
         if (want) next[hdate] = want; else delete next[hdate];
         hst.hw = next;
+        pushUndo('hw', id, hdate, now || '', want || '', hst.name);
         S.err = '';
         render();
         guard(async () => {
@@ -3583,6 +3804,7 @@ document.addEventListener('click', (ev) => {
             if (want) next[mdate] = want; else delete next[mdate];
             mst.attendance = next;
         }
+        pushUndo('att', id, mdate, now || '', want || '', mst ? mst.name : '');
         S.err = '';
         render();
         guard(async () => {
@@ -3925,6 +4147,8 @@ document.addEventListener('input', (ev) => {
         return;
     }
     S.ui[model] = el.value;
+    /* لو هو كتب اسم الملف بنفسه، ما نغيّروش لوحده بعد كده */
+    if (model === 'fileTitle') S.ui.fileTitleAuto = false;
 });
 
 document.addEventListener('change', (ev) => {
@@ -3950,7 +4174,17 @@ document.addEventListener('change', (ev) => {
         return;
     }
     if (el.matches('[data-model="date"]')) { S.ui.date = el.value; render(); return; }
-    if (el.matches('[data-model="filePick"]')) { S.ui.file = el.files && el.files[0] ? el.files[0] : null; return; }
+    if (el.matches('[data-model="filePick"]')) {
+        const picked = el.files && el.files[0] ? el.files[0] : null;
+        S.ui.file = picked;
+        /* اسم الملف اللي على جهازه هو اللي يظهر، مش رقم ولا نص مؤقت */
+        if (picked && picked.name) {
+            const cur = String(S.ui.fileTitle || '').trim();
+            if (!cur || S.ui.fileTitleAuto) { S.ui.fileTitle = picked.name; S.ui.fileTitleAuto = true; }
+        }
+        render();
+        return;
+    }
 });
 
 function runSubmit(kind) {
@@ -4286,11 +4520,26 @@ function runSubmit(kind) {
         const bad = cloudFileProblem(file);
         if (bad) { ui.fileMsg = bad; ui.fileErr = true; render(); return; }
         guard(async () => {
-            S.busy = true; ui.upPct = 0; ui.fileMsg = ''; render();
+            S.busy = true; ui.upPct = 0; ui.fileMsg = ''; ui.fileErr = false; render();
             try {
-                const up = await cloudinaryUpload(file, (pct) => { ui.upPct = pct; render(); });
+                const up = await cloudinaryUpload(file, (pct) => { ui.upPct = pct; setUploadPct(pct); });
                 await Api.addMaterial(cls.id, { id: uid('m'), title: title, url: up.url, publicId: up.publicId, kind: ui.fileKind || KINDS[0] });
                 ui.fileTitle = ''; ui.file = null; ui.fileMsg = 'الملف اترفع.'; ui.fileErr = false;
+            } catch (e) {
+                const code = e && e.code;
+                if (code === 'cancelled') {
+                    ui.fileMsg = 'اتلغى الرفع، والملف ما اتحفظش. تقدر ترفعه تاني وقت ما تحب.';
+                    ui.fileErr = false;
+                } else if (code === 'timeout') {
+                    ui.fileMsg = 'الرفع خد وقت طويل ووقف. جرّب تاني، ولو الملف كبير ارفعه على Drive والصق اللينك.';
+                    ui.fileErr = true;
+                } else if (code === 'network-request-failed') {
+                    ui.fileMsg = 'النت قطع والرفع ما كمّلش. جرّب تاني لما النت يرجع.';
+                    ui.fileErr = true;
+                } else {
+                    ui.fileMsg = 'الرفع ما نجحش. جرّب تاني، ولو الملف كبير ارفعه على Drive والصق اللينك.';
+                    ui.fileErr = true;
+                }
             } finally { S.busy = false; ui.upPct = 0; }
             await refresh();
         });
@@ -4335,14 +4584,14 @@ function injectStyles() {
     const el = document.createElement('style');
     el.id = 'f-extra-css';
     el.textContent = [
-        ':root{--f-bg:#f5f1e8;--f-card:#fffdf9;--f-line:#e2dacb;--f-ink:#1a1917;--f-ink2:#57534a;--f-ink3:#837c6f;--f-blue:#0f6b63;--f-blue-dark:#0a4f49;--f-blue-soft:#e2f0ee;--f-green:#16683f;--f-green-soft:#e3f2e8;--f-red:#a8281f;--f-red-soft:#fbe8e5;--f-amber:#8a5a12;--f-amber-soft:#f7eed8}',
+        ':root{--f-bg:#F6F7F8;--f-card:#FFFFFF;--f-line:#E3E6EA;--f-ink:#1B1F23;--f-ink2:#5B6470;--f-ink3:#7A828E;--f-blue:#0F766E;--f-blue-dark:#0B5D56;--f-blue-soft:#E6F2F1;--f-green:#1E7A46;--f-green-soft:#E7F4EC;--f-red:#B3261E;--f-red-soft:#FBE9E7;--f-amber:#9A5B00;--f-amber-soft:#FDF1DC}',
         '.f-brand{display:inline-flex;align-items:center;gap:9px;line-height:1;min-width:0}',
         '.f-brand-name{font-size:19px;font-weight:800;letter-spacing:-.02em;color:var(--f-ink)}',
         '.f-brand-sep{flex:0 0 auto;width:1px;height:17px;background:linear-gradient(180deg,rgba(26,25,23,0),rgba(26,25,23,.34),rgba(26,25,23,0))}',
         '.f-brand-owner{font-size:12.5px;font-weight:600;color:var(--f-ink2);letter-spacing:.01em;white-space:nowrap}',
         '.f-gate-rule{display:block;width:52px;height:2px;margin:13px auto 13px;border-radius:2px;background:linear-gradient(90deg,rgba(15,107,99,0),var(--f-blue),rgba(15,107,99,0))}',
-        '.f-skill-fill{background:linear-gradient(90deg,#3f948b,var(--f-blue))!important}',
-        '.f-bar-fill{background:linear-gradient(180deg,#3f948b,var(--f-blue))!important}',
+        '.f-skill-fill{background:var(--f-blue)!important}',
+        '.f-bar-fill{background:var(--f-blue)!important}',
         '.f-gate-owner{margin:0;font-size:17.5px;font-weight:700;color:var(--f-ink);letter-spacing:.01em}',
         '.f-gate-sub{margin:5px 0 0;font-size:12.5px;font-weight:500;color:var(--f-ink3);letter-spacing:.04em}',
         '@media(max-width:420px){.f-brand-name{font-size:17px}.f-brand-owner{font-size:11.5px}.f-brand{gap:7px}.f-gate-title{font-size:31px}}',
@@ -4405,14 +4654,14 @@ function injectStyles() {
         '.f-codebox{direction:ltr;text-align:center;font-family:ui-monospace,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:6px;padding:18px 10px;border:2px dashed #0f6b63;border-radius:14px;background:#eaf4f2;color:#0a4f49;margin:0 0 12px;user-select:all}', 
         '.f-codecard{border-color:#0f6b63}',
         '.f-banned{color:#a8281f}',
-        '.f-post{background:#fff;border:1px solid #e2dacb;border-radius:12px;padding:12px;margin:0 0 10px}',
+        '.f-post{background:#fff;border:1px solid #E3E6EA;border-radius:12px;padding:12px;margin:0 0 10px}',
         '.f-post-head{display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap}',
         '.f-post-name{font-weight:700}',
-        '.f-post-time{color:#837c6f;font-size:12px;margin-inline-start:auto}',
+        '.f-post-time{color:#7A828E;font-size:12px;margin-inline-start:auto}',
         '.f-post-text{margin:0;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}',
         '.f-post-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}',
         '.f-last{display:flex;align-items:center;gap:10px;flex-wrap:wrap}',
-        '.f-errbar{background:#fbe8e5;border:1px solid #e7bdb6;color:#7f1d15;border-radius:12px;padding:10px 12px;margin:0 0 12px;font-size:14px;font-weight:600}',
+        '.f-errbar{background:#FBE9E7;border:1px solid #e7bdb6;color:#7f1d15;border-radius:12px;padding:10px 12px;margin:0 0 12px;font-size:14px;font-weight:600}',
         '.f-home-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 12px}',
         '.f-home-head strong{display:block;font-size:17px;font-weight:800}',
         '.f-home-head span{display:block;font-size:12.5px;color:var(--f-ink3)}',
@@ -4445,28 +4694,28 @@ function injectStyles() {
         '.f-progress{height:10px;border-radius:999px;background:#ece4d6;overflow:hidden;margin:6px 0 4px}',
         '.f-progress span{display:block;height:100%;background:var(--f-blue);border-radius:999px;transition:width .2s ease}',
         '.f-last strong{font-size:22px;letter-spacing:.01em}',
-        '.f-replies{margin-top:10px;padding-top:10px;border-top:1px dashed #e2dacb}',
+        '.f-replies{margin-top:10px;padding-top:10px;border-top:1px dashed #E3E6EA}',
         '.f-reply{background:#faf6ee;border:1px solid #e6ddcd;border-radius:10px;padding:8px 10px;margin:0 0 8px}',
         '.f-reply-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}',
         '.f-reply-name{font-weight:600;font-size:13.5px}',
-        '.f-reply-when{color:#837c6f;font-size:11.5px;margin-inline-start:auto}',
+        '.f-reply-when{color:#7A828E;font-size:11.5px;margin-inline-start:auto}',
         '.f-reply-text{margin:0;line-height:1.7;overflow-wrap:anywhere;word-break:break-word}',
         '.f-parent{max-width:720px;margin:0 auto;padding:18px 14px 30px}',
-        '.f-parent-head{background:#fff;border:1px solid #e2dacb;border-radius:16px;padding:20px;margin:0 0 14px}',
+        '.f-parent-head{background:#fff;border:1px solid #E3E6EA;border-radius:16px;padding:20px;margin:0 0 14px}',
         '.f-parent-kicker{color:#0f6b63;font-size:13px;font-weight:700}',
         '.f-parent-name{margin:6px 0 4px;font-size:26px}',
-        '.f-parent-sub{margin:0;color:#57534a;font-size:14px}',
+        '.f-parent-sub{margin:0;color:#5B6470;font-size:14px}',
         '.f-parent-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 14px}',
-        '.f-parent-grid>div{background:#fff;border:1px solid #e2dacb;border-radius:14px;padding:12px;text-align:center}',
+        '.f-parent-grid>div{background:#fff;border:1px solid #E3E6EA;border-radius:14px;padding:12px;text-align:center}',
         '.f-parent-grid span{display:block;color:#6b7280;font-size:12px;margin-bottom:4px}',
         '.f-parent-grid strong{font-size:20px}',
         '.f-parent-note{background:#fdf6e3;border:1px solid #f0e0b8;border-radius:14px;padding:14px;margin:14px 0}',
         '.f-parent-note span{color:#8a6d3b;font-size:13px;font-weight:700}',
         '.f-parent-note p{margin:6px 0 0;line-height:1.7}',
-        '.f-parent-skills{background:#fff;border:1px solid #e2dacb;border-radius:14px;padding:14px;margin:0 0 14px}',
+        '.f-parent-skills{background:#fff;border:1px solid #E3E6EA;border-radius:14px;padding:14px;margin:0 0 14px}',
         '.f-parent-subhead{display:block;font-weight:700;margin-bottom:8px}',
-        '.f-parent-foot{color:#837c6f;font-size:12px;text-align:center;margin-top:18px}',
-        '.f-parent-rank{color:#57534a;font-size:13px;text-align:center;margin:-2px 0 14px}',
+        '.f-parent-foot{color:#7A828E;font-size:12px;text-align:center;margin-top:18px}',
+        '.f-parent-rank{color:#5B6470;font-size:13px;text-align:center;margin:-2px 0 14px}',
         '.f-linkbox{margin-top:10px}',
         '.f-doors{grid-template-columns:repeat(2,1fr)}',
         '.f-search{display:flex;gap:8px;align-items:center;flex-wrap:nowrap;margin:0 0 12px}',
@@ -4478,8 +4727,8 @@ function injectStyles() {
         '.f-print-head,.f-print-only,.f-print-foot{display:none}',
         '.f-nudge{border-color:#0f6b63}',
         '.f-nudge-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px}',
-        '.f-nudge-n{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#e2f0ee;color:#0a4f49;font-weight:700;font-size:13px;flex:0 0 auto}',
-        '.f-nudge-n.is-done{background:#e3f2e8;color:#16683f}',
+        '.f-nudge-n{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#E6F2F1;color:#0a4f49;font-weight:700;font-size:13px;flex:0 0 auto}',
+        '.f-nudge-n.is-done{background:#E7F4EC;color:#16683f}',
         '.f-nudge-row{align-items:center;gap:10px;flex-wrap:wrap}',
         '.f-dash-actions{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}',
         '@media(max-width:640px){',
@@ -4515,9 +4764,9 @@ function injectStyles() {
         '.f-table{display:block;border:0;background:none}',
         '.f-table thead{display:none}',
         '.f-table tbody{display:block}',
-        '.f-table tr{display:block;border:1px solid #e2dacb;border-radius:12px;padding:6px 10px;margin:0 0 8px;background:#fff}',
+        '.f-table tr{display:block;border:1px solid #E3E6EA;border-radius:12px;padding:6px 10px;margin:0 0 8px;background:#fff}',
         '.f-table td{display:flex;justify-content:space-between;align-items:center;gap:8px;border:0;padding:5px 0;font-size:15px;text-align:start}',
-        '.f-table td:before{color:#837c6f;font-size:12px;font-weight:400}',
+        '.f-table td:before{color:#7A828E;font-size:12px;font-weight:400}',
         '.f-table td:nth-child(1):before{content:"التقييم"}',
         '.f-table td:nth-child(2):before{content:"الدرجة"}',
         '.f-table td:nth-child(3):before{content:"النسبة"}',
@@ -4532,12 +4781,12 @@ function injectStyles() {
         '.f-top,.f-tabs,.f-tree,.f-chips-bar,.f-sectionbar,.f-share,.f-form,.f-search,.f-add-btn,.f-logout,.f-foot,.f-nudge,.f-btn,.f-link,.f-stu-actions,.f-dash-actions{display:none!important}',
         '.f-app{background:#fff!important;padding:0!important}',
         '.f-main{max-width:none!important;margin:0!important;padding:0!important}',
-        '.f-print-head{display:block!important;margin:0 0 6mm;border-bottom:2px solid #1a1917;padding-bottom:3mm}',
+        '.f-print-head{display:block!important;margin:0 0 6mm;border-bottom:2px solid #1B1F23;padding-bottom:3mm}',
         '.f-print-head h1{margin:0;font-size:20pt}',
-        '.f-print-head p{margin:2mm 0 0;color:#57534a;font-size:11pt}',
+        '.f-print-head p{margin:2mm 0 0;color:#5B6470;font-size:11pt}',
         '.f-print-only{display:block!important;margin:0 0 6mm}',
         '.f-hello,.f-stats,.f-field,.f-hint,.f-chips,.f-linkbox,.f-textarea,.f-print-hide,.f-nudge{display:none!important}',
-        '.f-print-foot{display:block!important;position:fixed;bottom:0;left:0;right:0;border-top:1px solid #a79c88;padding-top:1.5mm;font-size:9pt;color:#57534a;text-align:center}',
+        '.f-print-foot{display:block!important;position:fixed;bottom:0;left:0;right:0;border-top:1px solid #a79c88;padding-top:1.5mm;font-size:9pt;color:#5B6470;text-align:center}',
         '.f-sheet-head{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:6mm!important}',
         '.f-print-note{margin:4mm 0 0!important;padding:3mm!important;border:1px solid #ddd3c2!important;border-radius:3mm!important;font-size:11pt}',
         '.f-card{box-shadow:none!important;border:1px solid #ddd3c2!important;break-inside:avoid;page-break-inside:avoid;margin:0 0 5mm!important}',
@@ -4550,7 +4799,7 @@ function injectStyles() {
         /* ===== لمسة الشكل: ألوان دافية، تبويبات أوفر، أزرار أنضف ===== */
         '.f-tabs{gap:4px 5px;padding:0 0 8px}',
         '.f-tab{min-height:36px;padding:0 10px;font-size:12.5px;border-radius:9px}',
-        '.f-tab[aria-current="page"]{background:#fffdf9;box-shadow:0 1px 2px rgba(26,25,23,.10)}',
+        '.f-tab[aria-current="page"]{background:#FFFFFF;box-shadow:0 1px 2px rgba(26,25,23,.10)}',
         '@media(max-width:760px){.f-tab{min-height:33px;padding:0 7px;font-size:11.8px}}',
         '.f-add-btn{display:inline-flex;align-items:center;justify-content:center;width:auto;margin:0 0 12px;padding:0 18px;min-height:42px;border:0;border-radius:11px;background:var(--f-blue);color:#fff;font:inherit;font-size:14.5px;font-weight:700;cursor:pointer}',
         '.f-add-btn:hover{background:var(--f-blue-dark)}',
@@ -4558,9 +4807,9 @@ function injectStyles() {
         '.f-card{box-shadow:0 1px 3px rgba(26,25,23,.06),0 8px 22px -16px rgba(26,25,23,.20)}',
         '.f-row{border-bottom-color:#efe8da}',
         '.f-btn-quiet{background:#f4efe4;border-color:#e6ddcc;color:var(--f-ink2)}',
-        '.f-seg-btn{border-color:#e6ddcc;background:#fffdf9}',
-        '.f-input,.f-field input,.f-field select{background:#fffdf9}',
-        '.f-empty{font-size:13.5px;color:var(--f-ink3);background:#fbf7ee;border:1px dashed var(--f-line);border-radius:12px;padding:14px;text-align:center}',
+        '.f-seg-btn{border-color:#e6ddcc;background:#FFFFFF}',
+        '.f-input,.f-field input,.f-field select{background:#FFFFFF}',
+        '.f-empty{font-size:13.5px;color:var(--f-ink3);background:#F6F7F8;border:1px dashed var(--f-line);border-radius:12px;padding:14px;text-align:center}',
         '.f-stu-actions{justify-content:flex-end}',
         '.f-note-toggle{border:0;background:none;padding:0;margin:3px 0 0;font:inherit;font-size:11.5px;font-weight:600;color:var(--f-blue);cursor:pointer;text-decoration:underline;text-underline-offset:3px}',
         '.f-note-toggle.is-empty{color:var(--f-ink3);text-decoration:none;font-weight:500}',
@@ -4569,6 +4818,27 @@ function injectStyles() {
         '.f-note-actions{display:flex;gap:6px;margin-top:5px}',
         '.f-note-actions .f-btn{min-height:28px;padding:2px 10px;font-size:11.5px}',
         '.f-hw{display:inline-flex;gap:5px;align-items:center}',
+        '.f-dest{display:block;margin:0 0 10px;padding:9px 12px;border-radius:11px;background:var(--f-blue-soft);border:1px solid #cfe3e0;font-size:12.5px;color:var(--f-ink2)}',
+        '.f-dest strong{color:var(--f-ink);font-weight:800}',
+        '.f-up-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}',
+        '.f-parent p,.f-parent .f-row-name,.f-parent .f-row-sub{overflow-wrap:anywhere}',
+        '.f-parent .f-empty{margin:8px 0 0}',
+        '.f-picked{display:block;margin:0 0 10px;padding:9px 12px;border-radius:11px;background:#fff;border:1px solid var(--f-line);font-size:12.5px;color:var(--f-ink2);overflow-wrap:anywhere}',
+        '.f-picked strong{color:var(--f-ink);font-weight:700}',
+        '.f-picked-bar{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 6px;background:var(--f-blue-soft);border-color:#cfe3e0}',
+        '.f-up-pct{flex:0 0 auto;font-weight:800;color:var(--f-blue);font-variant-numeric:tabular-nums}',
+        '.f-undo{position:sticky;top:6px;z-index:30;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px;padding:9px 12px;border-radius:12px;background:#1B1F23;color:#fff;font-size:13px;box-shadow:0 6px 18px rgba(27,31,35,.18)}',
+        '.f-undo span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '.f-undo-btn{flex:0 0 auto;font:inherit;font-size:13px;font-weight:700;color:#fff;background:transparent;border:1px solid rgba(255,255,255,.55);border-radius:9px;padding:5px 14px;cursor:pointer}',
+        '.f-undo-btn:active{background:rgba(255,255,255,.16)}',
+        '.f-hw-today{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;margin:0 0 8px;padding:9px 12px;border-radius:11px;background:#f4f5f7;border:1px solid var(--f-line)}',
+        '.f-hw-today strong{font-size:14px;color:var(--f-ink)}',
+        '.f-hw-today span{font-size:11.5px;color:var(--f-ink3)}',
+        '.f-hw-today.is-y{background:var(--f-green-soft);border-color:#bfe3cb}',
+        '.f-hw-today.is-y strong{color:var(--f-green)}',
+        '.f-hw-today.is-n{background:var(--f-red-soft);border-color:#f6c9c9}',
+        '.f-hw-today.is-n strong{color:var(--f-red)}',
+        '.f-parent-rank.is-warn{color:var(--f-amber);font-weight:600}',
         '.f-seg-btn.is-y.is-on{background:var(--f-green-soft);border-color:#bfe3cb;color:var(--f-green);font-weight:700}',
         '.f-seg-btn.is-n.is-on{background:var(--f-red-soft);border-color:#f6c9c9;color:var(--f-red);font-weight:700}',
         '.f-seg-btn.is-note{color:var(--f-ink3)}',
@@ -4577,7 +4847,7 @@ function injectStyles() {
         '.f-dept-fixed{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;background:var(--f-blue-soft);border:1px solid #cfe3e0;border-radius:12px;padding:9px 12px;margin:0 0 12px;font-size:12.5px;color:var(--f-ink2)}',
         '.f-dept-fixed b{color:var(--f-ink);font-weight:800}',
         '.f-dept-fixed-note{font-size:11.5px;color:var(--f-ink3)}',
-        '.f-hw-btn{font:inherit;font-size:12px;font-weight:600;min-height:32px;padding:0 10px;border-radius:9px;border:1px solid var(--f-line);background:#fffdf9;color:var(--f-ink2);cursor:pointer;white-space:nowrap}',
+        '.f-hw-btn{font:inherit;font-size:12px;font-weight:600;min-height:32px;padding:0 10px;border-radius:9px;border:1px solid var(--f-line);background:#FFFFFF;color:var(--f-ink2);cursor:pointer;white-space:nowrap}',
         '.f-hw-btn.is-y.is-on{background:var(--f-green-soft);border-color:#bfe3cb;color:var(--f-green);font-weight:700}',
         '.f-hw-btn.is-n.is-on{background:var(--f-red-soft);border-color:#f6c9c9;color:var(--f-red);font-weight:700}',
         /* صفوف الرئيسية: زجزاج نضيف على الموبايل، وفواصل واضحة على الكمبيوتر */
