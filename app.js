@@ -2910,6 +2910,10 @@ function classForm(editing) {
         '<label class="f-field"><span class="f-field-label">المرحلة</span>' +
         '<input class="f-input" data-model="clsStage" value="' + esc(ui.clsStage || '') + '" placeholder="ثانوي"></label></div>' +
         '</fieldset>' +
+        ((!editing && !inDept)
+            ? '<div class="f-stu-actions f-early-add"><button type="button" data-act="submit" class="f-btn f-btn-primary f-btn-wide">+ ضيف قسم جديد</button></div>' +
+              '<div class="f-form-after"><span>بعد إنشاء القسم: المجموعة والزيادات (اختياري)</span></div>'
+            : '') +
         '<fieldset class="f-fblock acc-1"><legend class="f-fblock-t">المجموعة</legend>' +
         '<label class="f-field"><span class="f-field-label">اسم المجموعة</span>' +
         '<input class="f-input" data-model="clsName" value="' + esc(ui.clsName || '') + '" placeholder="مثال: مجموعة الخميس"></label>' +
@@ -2931,10 +2935,12 @@ function classForm(editing) {
         '<input class="f-input" dir="ltr" inputmode="url" data-model="clsPay" value="' + esc(ui.clsPay || '') + '" placeholder="لينك فودافون كاش أو انستاباي"></label>' +
         '<p class="f-hint">الجروب ولينك الدفع بيظهروا للطلبة وأولياء الأمور في صفحة المجموعة، واللينك بيفتح بره التطبيق.</p>' +
         '</fieldset>' +
-        '<div class="f-stu-actions' + ((!editing && !inDept) ? ' f-stu-actions-add' : '') + '">' +
-        '<button type="button" data-act="submit" class="f-btn f-btn-primary' + ((!editing && !inDept) ? ' f-btn-wide' : '') + '">' + (editing ? 'حفظ التعديلات' : (inDept ? 'أضف المجموعة' : 'ضيف قسم جديد')) + '</button>' +
-        (editing ? btn('إلغاء', 'cancelEditClass', null, 'quiet') : (inDept ? btn('إلغاء', 'closeGroupForm', null, 'quiet') : '')) +
-        '</div></form>');
+        ((!editing && !inDept) ? '' :
+            '<div class="f-stu-actions">' +
+            '<button type="button" data-act="submit" class="f-btn f-btn-primary">' + (editing ? 'حفظ التعديلات' : 'أضف المجموعة') + '</button>' +
+            (editing ? btn('إلغاء', 'cancelEditClass', null, 'quiet') : btn('إلغاء', 'closeGroupForm', null, 'quiet')) +
+            '</div>') +
+        '</form>');
 }
 
 /* ============================ 12b. FORUM ============================== */
