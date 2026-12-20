@@ -2433,48 +2433,71 @@ function downloadGroupSheet(cls) {
         render();
     }
 }
-function groupSheetHtml(cls) {
-    if (!cls) return '';
-    const rows = groupFileRows(cls);
-    const box = (r) => '<div class="box">' +
-        '<div class="nm">' + esc(r.name) + '</div>' +
-        '<div class="ticks">' +
-        '<span class="t"><i></i>حاضر</span><span class="t"><i></i>غائب</span>' +
-        '<span class="t"><i></i>متأخر</span><span class="t"><i></i>مستأذن</span></div>' +
-        '<div class="nt">ملاحظات</div></div>';
-    let body = '';
-    for (let i = 0; i < rows.length; i += 2) {
-        body += '<tr><td class="c">' + box(rows[i]) + '</td>' +
-            '<td class="c">' + (rows[i + 1] ? box(rows[i + 1]) : '<div class="box is-blank"></div>') + '</td></tr>';
+function groupSessions(cls, period) {
+    const span = period === '1m' ? 28 : 14;
+    const days = Array.isArray(cls && cls.days) ? cls.days.map(Number) : [];
+    const out = [];
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    for (let i = 0; i < span; i++) {
+        const d = new Date(start.getTime() + i * 86400000);
+        if (!days.length) { if (d.getDay() === start.getDay()) out.push(d); continue; }
+        if (days.indexOf(d.getDay()) >= 0) out.push(d);
     }
+    return out;
+}
+function groupSheetHtml(cls, period) {
+    if (!cls) return '';
+    const per = period === '1m' ? '1m' : '2w';
+    const sessions = groupSessions(cls, per);
+    const rows = groupFileRows(cls);
+    const cell = '<div class="cell">' +
+        '<span class="t"><i></i>حاضر</span><span class="t"><i></i>غائب</span>' +
+        '<span class="t"><i></i>متأخر</span><span class="t"><i></i>مستأذن</span></div>';
+    const head = sessions.map((d) => '<th class="sc"><span class="d1">' + esc(DAYS[d.getDay()]) + '</span>' +
+        '<span class="d2">' + d.getDate() + '/' + (d.getMonth() + 1) + '</span></th>').join('');
+    const body = rows.map((r) => '<tr><td class="n">' + r.n + '</td><td class="nm">' + esc(r.name) + '</td>' +
+        sessions.map(() => '<td class="c">' + cell + '</td>').join('') + '<td class="nt"></td></tr>').join('');
+    const from = sessions.length ? (sessions[0].getDate() + '/' + (sessions[0].getMonth() + 1)) : '';
+    const to = sessions.length ? (sessions[sessions.length - 1].getDate() + '/' + (sessions[sessions.length - 1].getMonth() + 1)) : '';
+    const perLabel = per === '1m' ? 'شهر' : 'أسبوعين';
+    const landscape = per === '1m';
     return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
-        '<title>كشف ' + esc(className(cls)) + '</title><style>' +
-        '@page{size:A4 portrait;margin:10mm}' +
+        '<title>كشف ' + esc(className(cls)) + ' — ' + perLabel + '</title><style>' +
+        '@page{size:A4 ' + (landscape ? 'landscape' : 'portrait') + ';margin:8mm}' +
         '*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
         'body{font-family:"Segoe UI",Tahoma,Arial,sans-serif;color:#000;margin:0;background:#fff}' +
         'table{width:100%;border-collapse:collapse;table-layout:fixed}' +
         'thead{display:table-header-group}' +
         'tr{page-break-inside:avoid;break-inside:avoid}' +
-        '.hdr{padding:0 0 4mm}' +
-        '.hdr h1{font-size:14pt;margin:0 0 1.5mm;font-weight:800}' +
-        '.hdr p{font-size:10pt;margin:0;color:#000}' +
-        'td.c{width:50%;padding:1.6mm;vertical-align:top}' +
-        '.box{border:1.2pt solid #000;border-radius:2mm;padding:2.4mm 2.6mm;min-height:26mm}' +
-        '.box.is-blank{border-style:dashed;border-width:.6pt;min-height:26mm}' +
-        '.nm{font-size:12pt;font-weight:800;margin:0 0 1.6mm;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-        '.ticks{display:flex;flex-wrap:wrap;gap:1.5mm 3mm;font-size:9.5pt}' +
-        '.t{display:inline-flex;align-items:center;gap:1.2mm;white-space:nowrap}' +
-        '.t i{display:inline-block;width:4.2mm;height:4.2mm;border:.9pt solid #000;border-radius:.6mm}' +
-        '.nt{margin-top:2mm;padding-top:1.2mm;border-top:.6pt dotted #000;font-size:8.5pt;color:#000}' +
+        '.hdr{padding:0 0 3mm}' +
+        '.hdr h1{font-size:13pt;margin:0 0 1mm;font-weight:800}' +
+        '.hdr p{font-size:9pt;margin:0}' +
+        'th,td{border:1pt solid #000;padding:1mm}' +
+        'th{font-size:8pt;font-weight:800}' +
+        '.sc{width:auto}' +
+        '.sc .d1{display:block;font-size:7pt;font-weight:700}' +
+        '.sc .d2{display:block;font-size:7.5pt}' +
+        'td.n{width:6mm;text-align:center;font-size:8pt}' +
+        'td.nm{width:34mm;font-size:9.5pt;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        'td.nt{width:26mm}' +
+        'td.c{padding:.6mm}' +
+        '.cell{display:grid;grid-template-columns:1fr 1fr;gap:.4mm .8mm;font-size:' + (landscape ? '5.6pt' : '6.6pt') + ';line-height:1.15}' +
+        '.t{display:inline-flex;align-items:center;gap:.5mm;white-space:nowrap}' +
+        '.t i{display:inline-block;width:2.4mm;height:2.4mm;border:.7pt solid #000}' +
         '</style></head><body>' +
         '<div class="hdr"><h1>كشف حضور — ' + esc(className(cls)) + '</h1>' +
-        '<p>' + esc(TEACHER.name) + ' · ' + esc(TEACHER.subject) + '</p></div>' +
-        '<table><thead><tr><td colspan="2" class="rep">' + esc(className(cls)) +
-        ' · التاريخ: ............................ · الحصة: ................</td></tr></thead>' +
-        '<tbody>' + body + '</tbody></table></body></html>';
+        '<p>' + esc(TEACHER.name) + ' · ' + esc(TEACHER.subject) + ' · ' + perLabel +
+        (from ? ' · من ' + from + ' إلى ' + to : '') + ' · ' + sessions.length + ' حصة</p></div>' +
+        '<table><thead>' +
+        '<tr><td colspan="' + (sessions.length + 3) + '" class="hdr" style="border:0;padding:0 0 2mm">' +
+        '<b style="font-size:9.5pt">' + esc(className(cls)) + ' · ' + perLabel +
+        (from ? ' · ' + from + ' → ' + to : '') + '</b></td></tr>' +
+        '<tr><th class="n">#</th><th class="nm">اسم الطالب</th>' + head + '<th class="nt">ملاحظات</th></tr>' +
+        '</thead><tbody>' + body + '</tbody></table></body></html>';
 }
-function printGroupSheet(cls) {
-    const html = groupSheetHtml(cls);
+function printGroupSheet(cls, period) {
+    const html = groupSheetHtml(cls, period);
     if (!html) return;
     try {
         const f = document.createElement('iframe');
@@ -3141,7 +3164,13 @@ function viewStudents() {
     const typeChips = Array.from(new Set(S.students.map((st) => String(st.type || '').trim()).filter(Boolean)));
     const groupSheetBtns = '<div class="f-stu-actions f-sheet-btns">' +
         btn('نزّل ملف الطلبة', 'dlStudents', { id: cls.id }, 'quiet', true) +
-        btn('نسخة للطباعة', 'printSheet', { id: cls.id }, 'quiet', true) + '</div>';
+        btn('نسخة للطباعة', 'printSheet', { id: cls.id }, 'quiet', true) + '</div>' +
+        (S.ui.printPick === cls.id
+            ? '<div class="f-stu-actions f-sheet-btns"><span class="f-hint">الكشف لمدة قد إيه؟</span>' +
+              btn('أسبوعين', 'printSheet2w', { id: cls.id }, 'primary', true) +
+              btn('شهر', 'printSheet1m', { id: cls.id }, 'primary', true) +
+              btn('إلغاء', 'printCancel', null, 'quiet', true) + '</div>'
+            : '');
     const typeBar = typeChips.length > 1
         ? '<div class="f-chips f-typebar" role="group" aria-label="نوع الطالب">' +
           '<button type="button" class="f-chip' + (!typeFilter ? ' is-on' : '') + '" data-act="pickType" data-key="">الكل</button>' +
@@ -5083,10 +5112,17 @@ document.addEventListener('click', (ev) => {
         return;
     }
     if (act === 'printSheet') {
-        const c = S.classes.find((x) => x.id === id) || currentClass();
-        printGroupSheet(c);
+        ui.printPick = id;
+        if (S.route !== '/students') { S.route = '/students'; }
+        render();
         return;
     }
+    if (act === 'printSheet2w' || act === 'printSheet1m') {
+        const c = S.classes.find((x) => x.id === id) || currentClass();
+        printGroupSheet(c, act === 'printSheet1m' ? '1m' : '2w');
+        return;
+    }
+    if (act === 'printCancel') { ui.printPick = ''; render(); return; }
     if (act === 'removeStudent') {
         if (!cls) return;
         guard(async () => { await Api.removeStudent(cls.id, id); ui.confirmStudent = ''; await refresh(); await syncBoard(cls.id); });
