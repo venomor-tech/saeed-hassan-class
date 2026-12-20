@@ -84,9 +84,14 @@ body { background: var(--f-bg); -webkit-text-size-adjust: 100%; }
 
 /* cards */
 .f-card { background: var(--f-card); border: 1px solid var(--f-line); border-radius: var(--f-radius); padding: 16px; box-shadow: 0 1px 2px rgba(20, 24, 31, .04); }
-.f-sec { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.f-sec { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .f-sec-title { font-size: 15.5px; font-weight: 600; }
-.f-sec-hint { font-size: 12px; color: var(--f-ink3); text-align: end; }
+.f-sec-hint { font-size: 12px; color: var(--f-ink3); text-align: end; line-height: 1.7; overflow-wrap: anywhere; }
+/* على الموبايل الشرح بيتحط تحت العنوان بعرض الكارت كله، مش عمود ضيق جنبه */
+@media (max-width: 560px) {
+  .f-sec { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .f-sec-hint { text-align: start; width: 100%; }
+}
 .f-p { color: var(--f-ink2); font-size: 14px; margin-bottom: 12px !important; }
 .f-empty { color: var(--f-ink3); font-size: 14px; padding: 6px 0; }
 .f-hint { color: var(--f-ink3); font-size: 12.5px; margin-top: 10px !important; }
