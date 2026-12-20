@@ -1201,7 +1201,7 @@ async function queuedWrite(core, name, args) {
 }
 
 function offlineApi(core) {
-    const WRITES = ['setMark', 'setHw', 'clearDay', 'setScore', 'addAssessment', 'removeAssessment'];
+    const WRITES = ['setMark', 'setHw', 'clearDay', 'setScore', 'addAssessment', 'removeAssessment', 'addPost', 'removePost'];
     return new Proxy(core, {
         get(t, k) {
             if (WRITES.indexOf(k) >= 0) return function () { return queuedWrite(t, k, Array.prototype.slice.call(arguments)); };
@@ -1694,7 +1694,7 @@ const MORE_NEED = {
     '/attendance-log': 'attendance', '/grades': 'grades', '/skills': 'students',
     '/files': 'files', '/honor': 'grades', '/reports': 'students'
 };
-const STUDENT_TABS = [['/me', 'صفحتي'], ['/files', 'الملفات'], ['/forum', 'المنتدى']];
+const STUDENT_TABS = [['/me', 'صفحتي'], ['/my-report', 'تقريري'], ['/files', 'الملفات'], ['/forum', 'المنتدى']];
 
 /* كل حاجة بره التابات الأربعة بتظهر هنا */
 function moreItems() {
@@ -2068,6 +2068,7 @@ function view() {
     const isStudent = S.user.role === 'student';
     const r = S.route;
     if (isStudent) {
+        if (r === '/my-report') return viewMyReport();
         if (r === '/files') return viewFiles();
         if (r === '/forum') return viewForum();
         if (r === '/privacy') return viewPrivacy();
@@ -2475,12 +2476,12 @@ function groupSheetHtml(cls, period) {
         '.hdr p{font-size:9pt;margin:0}' +
         'th,td{border:1pt solid #000;padding:1mm}' +
         'th{font-size:8pt;font-weight:800}' +
-        '.sc{width:auto}' +
+        '.sc{width:' + (landscape ? '20mm' : '26mm') + '}' +
         '.sc .d1{display:block;font-size:7pt;font-weight:700}' +
         '.sc .d2{display:block;font-size:7.5pt}' +
         'td.n{width:6mm;text-align:center;font-size:8pt}' +
         'td.nm{width:34mm;font-size:9.5pt;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-        'td.nt{width:26mm}' +
+        'td.nt{width:auto}' +
         'td.c{padding:.6mm}' +
         '.cell{display:grid;grid-template-columns:1fr 1fr;gap:.4mm .8mm;font-size:' + (landscape ? '5.6pt' : '6.6pt') + ';line-height:1.15}' +
         '.t{display:inline-flex;align-items:center;gap:.5mm;white-space:nowrap}' +
@@ -4153,6 +4154,59 @@ function lastGradeCard(student, seeGrades, mine) {
         '<div class="f-last"><strong>' + esc(String(last.score)) + ' من ' + esc(String(last.max)) + '</strong>' +
         '<span class="f-pill is-' + (pct >= 75 ? 'present' : pct >= 50 ? 'late' : 'absent') + '">' + pct + '٪</span></div>' +
         (last.date ? '<p class="f-hint">' + esc(fmtIso(last.date)) + '</p>' : ''));
+}
+
+/* تقرير الطالب لنفسه: زي تقرير ولي الأمر بالظبط، بس بكلام يخصه هو */
+function viewMyReport() {
+    const student = S.students.find((s) => s.id === S.user.studentId && (!S.user.classId || s.classId === S.user.classId));
+    if (!student) return card(empty('حسابك مش مربوط بطالب في المجموعة. كلّم المدرس.'));
+    const cls = S.classes.find((c) => c.id === student.classId) || currentClass();
+    const att = studentAttendance(student);
+    const mine = gradesOf(student);
+    const avg = studentAverage(student);
+    const sk = student.skills || {};
+    const days = Object.keys(student.attendance || {}).sort().reverse().slice(0, 8);
+    const hasSkills = SKILLS.some((k) => Number(sk[k.key]) > 0);
+
+    const head = '<div class="f-print-head"><h1>' + esc(student.name) + '</h1>' +
+        '<p>' + esc(className(cls)) + ' · ' + esc(TEACHER.subject) + ' · ' + esc(TEACHER.name) + '</p></div>';
+
+    const attCard = card(sec('حضوري', att.marked ? att.marked + ' حصة متسجلة' : 'لسه مفيش حضور متسجل') +
+        (att.marked
+            ? '<div class="f-sheet-grid">' +
+              '<div><span>حاضر</span><strong>' + att.present + '</strong></div>' +
+              '<div><span>غايب</span><strong class="' + (att.absent ? 'is-bad' : '') + '">' + att.absent + '</strong></div>' +
+              '<div><span>متأخر</span><strong class="' + (att.late ? 'is-warn' : '') + '">' + att.late + '</strong></div>' +
+              '<div><span>مستأذن</span><strong>' + att.excused + '</strong></div>' +
+              '</div>' +
+              '<p class="f-hint">نسبتك في الحضور ' + att.rate + '٪ من ' + Math.max(0, att.marked - att.excused) + ' حصة.</p>'
+            : '<p class="f-hint">لسه المدرس ما سجّلش حضور. أول ما يسجّل هتشوفه هنا.</p>'));
+
+    const daysCard = days.length
+        ? card(sec('آخر الأيام', 'آخر ' + days.length + ' يوم') +
+            '<ul class="f-list">' + days.map((d) =>
+                '<li class="f-row"><span class="f-row-name">' + esc(fmtIso(d)) + '</span>' +
+                '<span class="f-pill is-' + (student.attendance[d] || 'none') + '">' + esc(MARK_LABEL[student.attendance[d]] || 'مش مسجّل') + '</span></li>').join('') + '</ul>')
+        : '';
+
+    const gradesCard = card(sec('درجاتي', mine.length ? mine.length + ' تقييم' : 'لسه مفيش درجات') +
+        (mine.length
+            ? '<table class="f-table"><thead><tr><th>التقييم</th><th>درجتك</th><th>النسبة</th></tr></thead><tbody>' +
+              mine.map((g) => '<tr><td>' + esc(g.title) + '</td><td><bdi dir="ltr">' + g.score + ' / ' + g.max + '</bdi></td><td>' + Math.round(gradePct(g)) + '٪</td></tr>').join('') +
+              '</tbody></table>' +
+              (avg === null ? '' : '<p class="f-hint">متوسطك ' + avg + '٪.</p>')
+            : '<p class="f-hint">لسه مفيش درجات متسجلة. أول ما تاخد تقييم هتلاقيه هنا.</p>'));
+
+    const skillsCard = hasSkills
+        ? card(sec('مهاراتي') + skillBars(SKILLS.map((k) => ({ label: k.label, pct: skillPct(Number(sk[k.key]) || 0) }))))
+        : card(sec('مهاراتي') + '<p class="f-hint">لسه المدرس ما سجّلش مستواك في المهارات.</p>');
+
+    const noteCard = card(sec('ملاحظة المدرس') +
+        (String(student.note || '').trim()
+            ? '<p class="f-p">' + esc(student.note) + '</p>'
+            : '<p class="f-hint">مفيش ملاحظة لسه.</p>'));
+
+    return head + attCard + daysCard + gradesCard + skillsCard + noteCard;
 }
 
 function viewStudent() {
