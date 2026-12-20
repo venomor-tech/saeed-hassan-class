@@ -372,6 +372,12 @@ const DemoApi = {
     },
     async writeParentSnapshot(classId, studentId, payload) { /* demo: read live */ },
     async resetParentPassword(email) { return true; },
+    async addReport(classId, studentId, rec) {
+        const st = this.store.students.find((x) => x.id === studentId);
+        if (!st) return;
+        st.reports = (st.reports || []).concat([rec]);
+        this.persist();
+    },
     async addParentMsg(classId, studentId, text) {
         const st = this.store.students.find((x) => x.id === studentId);
         if (!st) return;
@@ -726,6 +732,7 @@ const FirebaseApi = {
             phone: co.exists ? (co.data().phone || '') : '',
             note: no.exists ? (no.data().text || '') : '',
             parentMsgs: no.exists ? (no.data().pmsgs || []) : [],
+            reports: no.exists ? (no.data().reps || []) : [],
             skills: sk.exists ? (sk.data().levels || {}) : {},
             attendance: at.exists ? (at.data().marks || {}) : {},
             grades: gr.exists ? (gr.data().items || {}) : {},
@@ -772,7 +779,7 @@ const FirebaseApi = {
             at.forEach((d) => { touch(d.id).attendance = d.data().marks || {}; });
             hm.forEach((d) => { touch(d.id).hw = d.data().marks || {}; });
             sk.forEach((d) => { touch(d.id).skills = d.data().levels || {}; });
-            no.forEach((d) => { touch(d.id).note = d.data().text || ''; touch(d.id).parentMsgs = d.data().pmsgs || []; });
+            no.forEach((d) => { touch(d.id).note = d.data().text || ''; touch(d.id).parentMsgs = d.data().pmsgs || []; touch(d.id).reports = d.data().reps || []; });
             co.forEach((d) => {
                 touch(d.id).phone = d.data().phone || '';
                 touch(d.id).sphone = d.data().sphone || '';
@@ -983,6 +990,9 @@ const FirebaseApi = {
     },
     async resetParentPassword(email) {
         await this.auth.sendPasswordResetEmail(String(email).trim());
+    },
+    async addReport(classId, studentId, rec) {
+        await this.col(classId, 'notes').doc(studentId).set({ reps: firebase.firestore.FieldValue.arrayUnion(rec) }, { merge: true });
     },
     async addParentMsg(classId, studentId, text) {
         const msg = { t: text, at: new Date().toISOString() };
@@ -1478,7 +1488,7 @@ function shell() {
     }
     const isStudent = S.user.role === 'student';
     return '<div class="f-app">' + topbar(isStudent) + (isStudent ? '' : sectionBar()) + tabs(isStudent) +
-        '<main class="f-main">' + errBar() + undoBar() + (S.ui && S.ui.exportMsg ? '<div class="f-okbar">' + esc(S.ui.exportMsg) + '</div>' : '') + view() + '</main>' + footer() + printFoot() + moreSheet() + '</div>';
+        '<main class="f-main">' + errBar() + undoBar() + (S.ui && S.ui.exportMsg ? '<div class="f-okbar">' + esc(S.ui.exportMsg) + '</div>' : '') + view() + '</main>' + footer() + printFoot() + moreSheet() + waSheet() + '</div>';
 }
 
 function brandLockup() {
@@ -1550,6 +1560,43 @@ function tabs(isStudent) {
 }
 
 /* ورقة «المزيد» بتطلع من تحت */
+/* نص الرسالة اللي هتتبعت لولي الأمر، من غير ما حد يشوفه قبل كده */
+function waReportText(st, cls) {
+    const text = reportText(st, cls);
+    const link = parentLink(st, cls);
+    return text + '\n\nالتقرير كامل هنا: ' + link;
+}
+function lastReportOf(st) {
+    const list = (st && st.reports) || [];
+    return list.length ? list[list.length - 1] : null;
+}
+function whenShort(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear() + ' · ' +
+        String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+/* ورقة المعاينة: بيشوف النص بالحرف قبل ما يتبعت */
+function waSheet() {
+    const w = S.ui && S.ui.waPreview;
+    if (!w) return '';
+    const phone = String(w.phone || '');
+    return '<button type="button" class="f-sheet-back" data-act="waClose" aria-label="إغلاق"></button>' +
+        '<div class="f-sheet-panel" role="dialog" aria-label="معاينة الرسالة">' +
+        '<div class="f-sheet-top"><strong>الرسالة قبل ما تتبعت</strong>' +
+        '<button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="waClose">إغلاق</button></div>' +
+        '<p class="f-hint">دي الكلمة اللي هتوصل لولي أمر <bdi>' + esc(w.name || '') + '</bdi> بالحرف. عدّلها لو محتاج.</p>' +
+        '<textarea class="f-input f-textarea f-wa-text" rows="9" data-model="waText">' + esc(w.text || '') + '</textarea>' +
+        '<p class="f-hint">' + (phone
+            ? 'هتتبعت على رقم <bdi dir="ltr">' + esc(phone) + '</bdi>'
+            : 'مفيش رقم لولي الأمر مسجّل — واتساب هيفتح وهو يختار المحادثة') + '</p>' +
+        '<div class="f-stu-actions">' +
+        '<button type="button" class="f-btn f-btn-primary" data-act="waSend">إرسال على واتساب</button>' +
+        '<button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="waCopy">انسخ النص</button>' +
+        '</div></div>';
+}
+
 /* نسخة من كل البيانات تنزل على جهازه */
 function exportBackup() {
     const data = {
@@ -2631,6 +2678,14 @@ function studentCardPanel(st, cls) {
             stat('المتوسط', avg === null ? '—' : avg + '٪', mine.length + ' تقييم') +
         '</div>' +
         '<p class="f-hint">واجب النهاردة: ' + (hwToday === 'y' ? 'عمله' : hwToday === 'n' ? 'ما عملوش' : 'لسه ما اتسجلش') + '</p>' +
+        '<p class="f-report-line">' + (function () {
+            const last = lastReportOf(st);
+            if (!last) return 'لسه مابعتش تقرير لولي أمره.';
+            const days = Math.floor((Date.now() - new Date(last.at).getTime()) / 86400000);
+            const late = days >= 30;
+            return 'آخر تقرير اتبعت: ' + esc(whenShort(last.at)) + (last.to ? ' لرقم <bdi dir="ltr">' + esc(last.to) + '</bdi>' : '') +
+                (late ? ' — فات أكتر من شهر، ابعتله تقرير جديد.' : '');
+        })() + '</p>' +
         (miss.length
             ? '<div class="f-sec"><h2 class="f-sec-title">اللي فاته</h2></div><ul class="f-list">' + miss.map((x) =>
                 '<li class="f-row"><span class="f-row-name">' + esc(fmtIso(x.date)) + '</span>' +
@@ -3269,7 +3324,7 @@ function viewReport() {
             (student.note ? '<div class="f-print-only f-print-note"><b>ملاحظة المدرس:</b> ' + esc(student.note) + '</div>' : '') +
             '<label class="f-field"><span class="f-field-label">ملاحظة المدرس (تظهر في التقرير)</span>' +
             '<textarea class="f-input f-textarea" rows="3" data-act="note" data-id="' + esc(student.id) + '" placeholder="مثال: تحسّن واضح في التعبير، محتاج شغل أكتر على الإعراب.">' + esc(student.note || '') + '</textarea></label>' +
-            '<div class="f-share"><a class="f-btn f-btn-primary f-btn-inline" href="' + esc(waLink) + '" target="_blank" rel="noreferrer">ابعت على واتساب</a>' +
+            '<div class="f-share">' + btn('ابعت على واتساب', 'waPreview', { id: student.id }, 'primary') +
             btn('رابط ولي الأمر', 'makeParentLink', { id: student.id }, 'quiet') +
             btn('انسخ التقرير', 'copyReport', { id: student.id }, 'quiet') +
             '<button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="print">اطبع أو احفظ PDF</button></div>' +
@@ -3844,6 +3899,43 @@ document.addEventListener('click', (ev) => {
     if (act === 'noteCancel') { ui.noteFor = ''; ui.noteText = ''; render(); return; }
     if (act === 'noteShow') { ui.noteOpen = id; ui.noteFor = ''; render(); return; }
     if (act === 'noteHide') { ui.noteOpen = ''; render(); return; }
+    if (act === 'waPreview') {
+        const st = S.students.find((x) => x.id === id) || rosterOf(cls.id).find((x) => x.id === id);
+        if (!st || !cls) return;
+        S.ui.waPreview = {
+            sid: st.id, cid: st.classId || cls.id, name: st.name,
+            phone: normalizePhone(st.phone), text: waReportText(st, cls)
+        };
+        render();
+        return;
+    }
+    if (act === 'waClose') { S.ui.waPreview = null; render(); return; }
+    if (act === 'waCopy') {
+        const w = S.ui.waPreview;
+        if (!w) return;
+        copyText(String(S.ui.waText != null ? S.ui.waText : w.text));
+        S.ui.acctMsg = 'النص اتنسخ.';
+        S.ui.acctErr = false;
+        render();
+        return;
+    }
+    if (act === 'waSend') {
+        const w = S.ui.waPreview;
+        if (!w) return;
+        const text = String(S.ui.waText != null ? S.ui.waText : w.text);
+        const url = 'https://wa.me/' + (w.phone || '') + '?text=' + encodeURIComponent(text);
+        try { window.open(url, '_blank'); } catch (e) { /* المتصفح منع النافذة */ }
+        S.ui.waPreview = null;
+        S.ui.waText = null;
+        S.ui.acctMsg = 'اتفتح واتساب بالرسالة، واتسجل إنك بعت تقرير ' + w.name + '.';
+        S.ui.acctErr = false;
+        guard(async () => {
+            await Api.addReport(w.cid, w.sid, { at: new Date().toISOString(), to: w.phone || '', kind: 'report' });
+            await refresh();
+        });
+        render();
+        return;
+    }
     if (act === 'openMore') { S.ui.moreOpen = true; render(); return; }
     if (act === 'showDatePick') { S.ui.datePick = true; render(); return; }
     if (act === 'exportBackup') {
@@ -5229,6 +5321,8 @@ function injectStyles() {
         '.f-note-actions .f-btn{min-height:28px;padding:2px 10px;font-size:11.5px}',
         '.f-hw{display:inline-flex;gap:5px;align-items:center}',
         '.f-typebar{margin:0 0 10px}',
+        '.f-report-line{margin:0 0 10px;padding:8px 12px;border-radius:11px;background:#fff;border:1px solid var(--f-line);font-size:12.5px;color:var(--f-ink2)}',
+        '.f-wa-text{min-height:200px;font-size:13px;line-height:1.7}',
         '.f-backup{margin:12px 0 0}',
         '.f-backup-btn{width:100%;text-align:center;font-weight:700;color:var(--f-blue);border-color:var(--f-blue)}',
         '.f-tab-more{background:none;border:0;font:inherit;cursor:pointer}',
