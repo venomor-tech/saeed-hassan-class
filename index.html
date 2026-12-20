@@ -402,6 +402,14 @@ if ('serviceWorker' in navigator) {
     window.__swNewBuild = String(ev.data.build || '1');
     if (typeof window.onSwNew === 'function') window.onSwNew(window.__swNewBuild);
   });
+  /* النسخة الجديدة لما تاخد السيطرة: الصفحة المفتوحة بتتحدّث مرة واحدة لوحدها */
+  var reloadedOnce = false;
+  navigator.serviceWorker.addEventListener('controllerchange', function () {
+    if (reloadedOnce) return;
+    if (!hadCtl) { hadCtl = true; return; }
+    reloadedOnce = true;
+    try { window.location.reload(); } catch (e) {}
+  });
   window.addEventListener('load', function () {
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
       window.__swReg = reg;
