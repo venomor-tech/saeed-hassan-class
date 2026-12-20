@@ -2479,10 +2479,13 @@ function lessonSheetHtml(cls, iso) {
     const n = Math.max(1, times.length);
     const head = times.map((t) =>
         '<th class="ab"><span class="tm">' + esc(timeLabel(t) || 'الحصة') + '</span>' +
-        '<span class="gh">غياب</span></th>').join('');
+        '</th>').join('');
+    const cell = '<div class="cell">' +
+        '<span class="t" title="حاضر"><i><b>ح</b></i></span><span class="t" title="غائب"><i><b>غ</b></i></span>' +
+        '<span class="t" title="متأخر"><i><b>ت</b></i></span><span class="t" title="مستأذن"><i><b>إ</b></i></span></div>';
     const body = roster.map((st, i) =>
         '<tr><td class="n">' + (i + 1) + '</td><td class="nm">' + esc(st.name) + '</td>' +
-        times.map(() => '<td class="ab"><span class="bx"></span></td>').join('') +
+        times.map(() => '<td class="ab">' + cell + '</td>').join('') +
         '<td class="nt"></td></tr>').join('');
     return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
         '<title>حضور ' + esc(className(cls)) + '</title><style>' +
@@ -2495,21 +2498,25 @@ function lessonSheetHtml(cls, iso) {
         '.hdr{padding:0 0 5mm}' +
         '.hdr h1{font-size:16pt;margin:0 0 2mm;font-weight:800}' +
         '.hdr p{font-size:11pt;margin:0}' +
-        'th,td{border:1pt solid #000;padding:2.4mm 2mm}' +
+        'th,td{border:1pt solid #000;padding:1.2mm 2mm}' +
         'th{font-size:10.5pt;font-weight:800;background:#fff}' +
-        'th.n,td.n{width:4mm;text-align:center;font-size:10pt;padding:2.4mm .2mm}' +
+        'th.n,td.n{width:4mm;text-align:center;font-size:8.5pt;padding:2.4mm .1mm}' +
         'td.nm{width:62mm;font-size:12pt;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-        'th.ab,td.ab{width:24mm;text-align:center}' +
+        'th.ab,td.ab{width:12mm;text-align:center}' +
         'th.ab .tm{display:block;font-size:10pt;font-weight:800}' +
-        'th.ab .gh{display:block;font-size:9pt;font-weight:700;margin-top:1mm}' +
-        'td.ab .bx{display:inline-block;width:6mm;height:6mm;border:1pt solid #000}' +
+        'th.ab .gh{display:block;font-size:6pt;font-weight:700;margin-top:1mm}' +
+        'td.ab{padding:.6mm}' +
+        '.cell{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.15mm;font-size:6.4pt;line-height:1}' +
+        '.t{display:flex;align-items:center;justify-content:center}' +
+        '.t i{position:relative;display:block;width:2.9mm;height:2.9mm;border:.7pt solid #000}' +
+        '.t i b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:4.4pt;font-weight:700;color:#8a8a8a;line-height:1}' +
         'td.nt{width:auto}' +
         '</style></head><body>' +
         '<div class="hdr"><h1>حضور — ' + esc(className(cls)) + '</h1>' +
         '<p>' + esc(DAYS[new Date(day + 'T00:00:00').getDay()]) + ' ' + esc(fmtIso(day)) + ' · ' +
         esc(TEACHER.name) + ' · ' + esc(TEACHER.subject) + ' · ' + esc(studentsWord(roster.length)) +
         ' · ' + (n > 1 ? n + ' حصص في اليوم' : 'حصة واحدة') +
-        ' · علّم على اللي غاب في كل حصة، والباقي حاضر</p></div>' +
+        ' · علّم في كل حصة على حالة كل طالب · ح حاضر · غ غائب · ت متأخر · إ مستأذن</p></div>' +
         '<table><thead><tr><th class="n">#</th><th class="nm">اسم الطالب</th>' + head +
         '<th class="nt">ملاحظات</th></tr></thead>' +
         '<tbody>' + body + '</tbody></table></body></html>';
@@ -2567,7 +2574,7 @@ function groupSheetHtml(cls, period) {
         '.sc{width:' + (landscape ? '13mm' : '15mm') + '}' +
         '.sc .d1{display:block;font-size:7pt;font-weight:700}' +
         '.sc .d2{display:block;font-size:7.5pt}' +
-        'th.n,td.n{width:4mm;text-align:center;font-size:8pt;padding:2.4mm .2mm}' +
+        'th.n,td.n{width:4mm;text-align:center;font-size:7.5pt;padding:2.4mm .1mm}' +
         'td.nm{width:34mm;font-size:9.5pt;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
         'td.nt{width:auto}' +
         'td.c{padding:.4mm}' +
@@ -2810,10 +2817,14 @@ function viewClasses() {
         ? sectionsWord(groups.length) + ' · ' + groupsWord(S.classes.length) + ' · كل قسم بالسنة الدراسية ونوع الطالب، وجواه مجموعاته وطلابها'
         : '');
 
-    const addForm = canDo('sections') && !ui.editClassId && !ui.clsDept ? classForm(false) : '';
+    const formOpen = canDo('sections') && !ui.editClassId && !ui.clsDept;
+    const topBar = '';
+    const topForm = '';
+    const addForm = formOpen ? classForm(false) : '';
 
     return audiencePanel() +
         card(head + (groups.length ? '' : empty('مافيش أقسام لسه. القسم بيتعمل بأول مجموعة جواه: اختار السنة الدراسية ونوع الطالب.'))) +
+        topBar + topForm +
         blocks.join('') +
         addForm +
         (canDo('delete') ? card(sec('ابدأ من الأول') +
@@ -2897,8 +2908,8 @@ function classForm(editing) {
         '<input class="f-input" dir="ltr" inputmode="url" data-model="clsPay" value="' + esc(ui.clsPay || '') + '" placeholder="لينك فودافون كاش أو انستاباي"></label>' +
         '<p class="f-hint">الجروب ولينك الدفع بيظهروا للطلبة وأولياء الأمور في صفحة المجموعة، واللينك بيفتح بره التطبيق.</p>' +
         '</fieldset>' +
-        '<div class="f-stu-actions">' +
-        '<button type="button" data-act="submit" class="f-btn f-btn-primary">' + (editing ? 'حفظ التعديلات' : 'أضف المجموعة') + '</button>' +
+        '<div class="f-stu-actions' + ((!editing && !inDept) ? ' f-stu-actions-add' : '') + '">' +
+        '<button type="button" data-act="submit" class="f-btn f-btn-primary' + ((!editing && !inDept) ? ' f-btn-wide' : '') + '">' + (editing ? 'حفظ التعديلات' : (inDept ? 'أضف المجموعة' : 'ضيف قسم جديد')) + '</button>' +
         (editing ? btn('إلغاء', 'cancelEditClass', null, 'quiet') : (inDept ? btn('إلغاء', 'closeGroupForm', null, 'quiet') : '')) +
         '</div></form>');
 }
@@ -5420,6 +5431,16 @@ document.addEventListener('click', (ev) => {
         });
         return;
     }
+    if (act === 'newDept') {
+        ui.clsDept = '';
+        ui.clsDeptLabel = '';
+        ui.editClassId = '';
+        ui.clsDeptTop = 1;
+        render();
+        setTimeout(() => { try { window.scrollTo(0, 0); } catch (e) { /* noop */ } }, 30);
+        return;
+    }
+    if (act === 'closeDeptTop') { ui.clsDeptTop = 0; render(); return; }
     if (act === 'aPerm') {
         const akey = el.getAttribute('data-key');
         ui.aPerms = Object.assign({}, ui.aPerms || {});
