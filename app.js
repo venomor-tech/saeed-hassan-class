@@ -1944,6 +1944,50 @@ function prevMarkOf(st, today) {
 }
 const PREV_WORD = { p: 'حضر', a: 'غاب', l: 'اتأخر', e: 'استأذن' };
 
+/* المستأذن: تعليم وشيل من مكان واحد، بنفس طريقة التسجيل العادي */
+function applyMark(cls, sid, date, want) {
+    const st = S.students.find((x) => x.id === sid);
+    if (!st) return;
+    const now = (st.attendance || {})[date] || '';
+    if (now === want) return;
+    const next = Object.assign({}, st.attendance || {});
+    if (want) next[date] = want; else delete next[date];
+    st.attendance = next;
+    pushUndo('att', sid, date, now, want, st.name);
+    S.err = '';
+    render();
+    guard(async () => {
+        try {
+            await Api.setMark(cls.id, sid, date, want);
+        } catch (e) {
+            const s2 = S.students.find((x) => x.id === sid);
+            if (s2) {
+                const back = Object.assign({}, s2.attendance || {});
+                if (now) back[date] = now; else delete back[date];
+                s2.attendance = back;
+            }
+            throw e;
+        }
+        Promise.resolve(syncBoard(cls.id)).catch(() => {});
+    });
+}
+
+/* زرار «ضيف مستأذن»: بيفتح أسماء اللي لسه مش مستأذنين، ودوسة على الاسم تعلّمه */
+function excusedAdder(cls, date, roster, marks) {
+    const em = marks || {};
+    const rest = roster.filter((st) => ((em[st.id] !== undefined ? em[st.id] : (st.attendance || {})[date]) || '') !== 'e');
+    if (!rest.length) return '<p class="f-hint">كل الطلبة مستأذنين النهاردة.</p>';
+    if (!S.ui.excPick) {
+        return '<div class="f-stu-actions"><button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="excPick" data-on="1">ضيف مستأذن</button></div>';
+    }
+    return '<div class="f-exc-add">' +
+        '<p class="f-hint">دوس على اسم الطالب يبقى مستأذن.</p>' +
+        '<div class="f-chips">' + rest.map((st) =>
+            '<button type="button" class="f-chip" data-act="excAdd" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '"><bdi>' + esc(st.name) + '</bdi></button>').join('') + '</div>' +
+        '<div class="f-stu-actions"><button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="excPick" data-on="0">رجوع</button></div>' +
+        '</div>';
+}
+
 function viewHome() {
     const cls = currentClass();
     if (!cls) {
@@ -1973,6 +2017,7 @@ function viewHome() {
     const presentList = roster.filter((st) => marks[st.id] === 'p');
     const absentList = roster.filter((st) => marks[st.id] === 'a');
     const lateList = roster.filter((st) => marks[st.id] === 'l');
+    const excusedList = roster.filter((st) => marks[st.id] === 'e');
     const unpaidList = roster.filter((st) => !st.paid);
     const present = presentList.length;
     const absent = absentList.length;
@@ -1983,6 +2028,7 @@ function viewHome() {
         present: { title: 'الحاضرين النهاردة', people: presentList, note: 'الحضور على حصة النهاردة (' + fmtIso(today) + ').' },
         absent: { title: 'الغياب النهاردة', people: absentList, note: 'الغياب على حصة النهاردة (' + fmtIso(today) + ').' },
         late: { title: 'متأخرين النهاردة', people: lateList, note: 'التأخير على حصة النهاردة (' + fmtIso(today) + ').' },
+        excused: { title: 'مستأذنين النهاردة', people: excusedList, note: 'المستأذن مش بيتحسب غياب ولا بينقص من نسبة الحضور.' },
         unpaid: { title: 'لسه مدفعوش', people: unpaidList, note: 'علّم «دفع» من تعديل بيانات الطالب، والرقم ينزل.' }
     };
 
@@ -2031,29 +2077,27 @@ function viewHome() {
             btn('آخر حصة: ' + longDate(fromIso(lastIso)), 'homeLastLesson', null, 'quiet', true) + '</div>' : '') +
         card(sec('قايمة الطلبة', roster.length ? studentsWord(roster.length) + ' · ' + longDate(fromIso(today)) : '') + rows) +
         (roster.length
-            ? ([
-                { k: 'present', n: present, label: 'الحاضرين النهاردة' },
-                { k: 'absent', n: absent, label: 'الغياب النهاردة' },
-                { k: 'late', n: late, label: 'التأخير النهاردة' }
-              ].filter((c) => c.n > 0).length
-                ? '<div class="f-home-counts">' + [
-                    { k: 'present', n: present, label: 'الحاضرين النهاردة' },
-                    { k: 'absent', n: absent, label: 'الغياب النهاردة' },
-                    { k: 'late', n: late, label: 'التأخير النهاردة' }
-                  ].filter((c) => c.n > 0).map((c) =>
-                    '<button type="button" class="f-home-count is-tap' + (openList === c.k ? ' is-open' : '') + '" data-act="homeCount" data-id="' + c.k + '" aria-expanded="' + (openList === c.k ? 'true' : 'false') + '">' +
-                    '<strong>' + c.n + '</strong><span>' + c.label + '</span><em class="f-home-count-more">شوف القايمة</em></button>'
-                  ).join('') + '</div>'
-                : '') +
+            ? '<div class="f-home-counts">' + [
+                { k: 'present', n: present, label: 'حاضر' },
+                { k: 'absent', n: absent, label: 'غائب' },
+                { k: 'late', n: late, label: 'متأخر' },
+                { k: 'excused', n: excusedList.length, label: 'مستأذن' }
+              ].map((c) =>
+                '<button type="button" class="f-home-count is-tap' + (openList === c.k ? ' is-open' : '') + '" data-act="homeCount" data-id="' + c.k + '" aria-expanded="' + (openList === c.k ? 'true' : 'false') + '">' +
+                '<strong>' + c.n + '</strong><span>' + c.label + '</span><em class="f-home-count-more">القايمة</em></button>'
+              ).join('') + '</div>' +
               (openList && LISTS[openList]
                   ? '<div class="f-home-open">' +
                     '<div class="f-home-open-head"><strong>' + esc(LISTS[openList].title) + '</strong>' +
                     btn('اقفل القايمة', 'homeCount', { id: openList }, 'quiet', true) + '</div>' +
                     (LISTS[openList].people.length
                         ? '<ul class="f-home-names">' + LISTS[openList].people.map((st) =>
-                            '<li><span>' + esc(st.name) + '</span>' +
-                            (st.type ? '<span class="f-row-sub">' + esc(st.type) + '</span>' : '') + '</li>').join('') + '</ul>'
-                        : '<p class="f-p">مفيش حد في القايمة دي دلوقتي.</p>') +
+                            '<li><span><bdi>' + esc(st.name) + '</bdi></span>' +
+                            (openList === 'excused' && canAtt
+                                ? '<button type="button" class="f-linkbtn" data-act="excRemove" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">شيله</button>'
+                                : (st.type ? '<span class="f-row-sub">' + esc(st.type) + '</span>' : '')) + '</li>').join('') + '</ul>'
+                        : '<p class="f-p">' + (openList === 'excused' ? 'مفيش حد مستأذن النهاردة.' : 'مفيش حد في القايمة دي دلوقتي.') + '</p>') +
+                    (openList === 'excused' && canAtt ? excusedAdder(cls, today, roster, marks) : '') +
                     '<p class="f-hint">' + esc(LISTS[openList].note) + '</p>' +
                     '</div>'
                   : '') +
@@ -2937,6 +2981,7 @@ function viewAttendance() {
         if (akq && arKey(st.name).indexOf(akq) < 0) return false;
         const m = marks[st.id];
         if (afilter === 'left') return !m;
+        if (afilter === 'p') return m === 'p';
         if (afilter === 'a') return m === 'a';
         if (afilter === 'l') return m === 'l';
         if (afilter === 'e') return m === 'e';
@@ -2959,6 +3004,7 @@ function viewAttendance() {
         const hwv = hwOf(st, date);
         return '<li class="f-att' + (m ? '' : ' is-new') + '">' +
             '<button type="button" class="f-att-name" data-act="openStudent" data-id="' + esc(st.id) + '"><bdi>' + esc(st.name) + '</bdi></button>' +
+            (m === 'e' ? '<span class="f-pill is-e">مستأذن</span>' : '') +
             '<span class="f-seg">' +
             (canAtt
                 ? ['p', 'l', 'a', 'e'].map((k) =>
@@ -2986,19 +3032,17 @@ function viewAttendance() {
               '<p class="f-hint">اللي لسه متسجلوش باينين «حاضر». دوس الزرار ده يتسجلوا كلهم مرة واحدة، وبعدها غيّر اللي غايب أو متأخر بالضغط على حالته.</p>'
             : '') +
         (prevBtn ? '<div class="f-prev-row">' + prevBtn + '<span class="f-hint">بينسخ الحضور بس من حصة ' + esc(shortDate(prev ? prev.date : '')) + '، ويستبدل تسجيل النهاردة. الواجب مش بيتنسخ.</span></div>' : '') +
-        (canAtt ? '<p class="f-hint f-att-hint">دوس على الحالة اللي عايزها جنب اسم الطالب: حاضر، متأخر، غائب، أو مستأذن.</p>' : '') +
+        (canAtt ? '<p class="f-hint f-att-hint">دوس على الحالة اللي عايزها جنب اسم الطالب: حاضر، متأخر، غائب، أو مستأذن. وعدّادات فوق بتفتح قايمة كل مجموعة.</p>' : '') +
         searchBar +
         filterBar +
         '<p class="f-tally">' +
         '<span class="f-tally-m">اتسجل <bdi>' + marked + '</bdi> من <bdi>' + roster.length + '</bdi></span>' +
-        (marked
-            ? '<span class="f-tally-p">حاضر <bdi>' + counts.p + '</bdi></span>' +
-              '<span class="f-tally-a">غائب <bdi>' + counts.a + '</bdi></span>' +
-              '<span class="f-tally-l">متأخر <bdi>' + counts.l + '</bdi></span>' +
-              (counts.e ? '<span class="f-tally-e">مستأذن <bdi>' + counts.e + '</bdi></span>' : '')
-            : '') +
+        [['p', 'حاضر', counts.p], ['a', 'غائب', counts.a], ['l', 'متأخر', counts.l], ['e', 'مستأذن', counts.e]].map((c) =>
+            '<button type="button" class="f-tally-btn f-tally-' + c[0] + (afilter === c[0] ? ' is-on' : '') + '" data-act="attFilter" data-key="' + c[0] + '" aria-pressed="' + (afilter === c[0] ? 'true' : 'false') + '">' +
+            c[1] + ' <bdi>' + c[2] + '</bdi></button>').join('') +
         '</p>' +
         rows +
+        (afilter === 'e' && roster.length ? excusedAdder(cls, date, roster, marks) : '') +
         '<div class="f-day-row">' +
         (S.ui.datePick
             ? '<label class="f-day-date"><span>التاريخ:</span>' +
@@ -4632,7 +4676,19 @@ document.addEventListener('click', (ev) => {
         guard(async () => { await Api.setBanned(cls.id, id, true); await refresh(); });
         return;
     }
-    if (act === 'homeCount') { ui.homeList = (ui.homeList === id ? '' : id); render(); return; }
+    if (act === 'homeCount') { ui.homeList = (ui.homeList === id ? '' : id); if (ui.homeList !== 'excused') ui.excPick = false; render(); return; }
+    if (act === 'excPick') { ui.excPick = el.getAttribute('data-on') === '1'; render(); return; }
+    if (act === 'excAdd') {
+        if (!cls || !canDo('attendance')) return;
+        /* القايمة تفضل مفتوحة، فيقدر يعلّم كذا طالب ورا بعض */
+        applyMark(cls, id, el.getAttribute('data-date'), 'e');
+        return;
+    }
+    if (act === 'excRemove') {
+        if (!cls || !canDo('attendance')) return;
+        applyMark(cls, id, el.getAttribute('data-date'), '');
+        return;
+    }
     if (act === 'homeLastLesson') {
         const clsL = currentClass();
         if (!clsL) return;
@@ -5617,7 +5673,18 @@ function injectStyles() {
         '.f-seg-btn.is-on.is-e{background:#E8EEF5;border-color:#c3d3e3;color:#2C4A66;font-weight:700}',
         '.f-pill.is-e{background:#E8EEF5;color:#2C4A66}',
         '.f-row-state.is-e{color:#5B6B7C}',
-        '@media(max-width:760px){.f-att-filter{flex-wrap:wrap;overflow:visible}.f-home-acts{width:100%}.f-home-acts .f-seg{flex:1 1 100%;width:100%;max-width:100%;margin-inline-start:0}.f-home-acts .f-seg-btn{min-height:44px;padding:0 10px;font-size:12.5px;flex:0 0 auto}.f-att .f-seg{flex:1 1 100%;width:100%;max-width:100%;margin-inline-start:0}.f-att .f-seg-btn{min-height:44px;padding:0 10px;font-size:12.5px;flex:0 0 auto}}'
+        '@media(max-width:760px){.f-att-filter{flex-wrap:wrap;overflow:visible}.f-home-acts{width:100%}.f-home-acts .f-seg{flex:1 1 100%;width:100%;max-width:100%;margin-inline-start:0}.f-home-acts .f-seg-btn{min-height:44px;padding:0 10px;font-size:12.5px;flex:0 0 auto}.f-att .f-seg{flex:1 1 100%;width:100%;max-width:100%;margin-inline-start:0}.f-att .f-seg-btn{min-height:44px;padding:0 10px;font-size:12.5px;flex:0 0 auto}}',
+        /* عدادات اليوم: أربعة دايماً، حتى لو صفر، وكل واحد بيفتح قايمته */
+        '.f-home-counts{grid-template-columns:repeat(4,1fr);gap:8px}',
+        '.f-home-count{padding:10px 6px}',
+        '.f-home-count strong{font-size:20px}',
+        '.f-home-count span{font-size:11.5px}',
+        '.f-home-count-more{font-size:10px}',
+        '@media(max-width:560px){.f-home-counts{grid-template-columns:repeat(2,1fr)}}',
+        '.f-tally-btn{font:inherit;font-size:12px;font-weight:700;border:0;background:none;padding:3px 8px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:32px}',
+        '.f-tally-btn.is-on{background:#EEF1F4;box-shadow:inset 0 0 0 1px #dfe4ec}',
+        '.f-exc-add{margin:10px 0 0;padding:10px 0 0;border-top:1px dashed #E3E6EA}',
+        '.f-exc-add .f-chips{margin:0 0 8px}'
     ].join('');
     document.head.appendChild(el);
 }
