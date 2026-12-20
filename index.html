@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f3f5f9">
 <title>تقيمي · أ. سعيد حسن</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="تقيمي">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png" sizes="192x192">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -336,6 +342,26 @@ setTimeout(function () {
   var m = document.getElementById('boot-msg');
   if (m) m.textContent = 'التحميل بياخد وقت. استنى لحطة أو حدّث الصفحة.';
 }, 12000);
+</script>
+<script>
+/* الموقع يفضل شغال من غير نت: بنحفظ نسخة على الجهاز أول زيارة، وأي نسخة جديدة بتاخد مكانها */
+if ('serviceWorker' in navigator) {
+  var hadCtl = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('message', function (ev) {
+    if (!ev.data || ev.data.type !== 'sw-ready' || !hadCtl) return;
+    window.__swNewBuild = String(ev.data.build || '1');
+    if (typeof window.onSwNew === 'function') window.onSwNew(window.__swNewBuild);
+  });
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
+      window.__swReg = reg;
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') { try { reg.update(); } catch (e) {} }
+      });
+      if (navigator.onLine) { setInterval(function () { try { reg.update(); } catch (e) {} }, 30 * 60 * 1000); }
+    }).catch(function () { /* المتصفح مش مدعّم — التطبيق بيكمل عادي */ });
+  });
+}
 </script>
 </body>
 </html>
