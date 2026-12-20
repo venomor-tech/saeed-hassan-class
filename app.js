@@ -1665,7 +1665,7 @@ function armUndo(token) {
             S.ui.undo = null;
             render();
         }
-    }, 6000);
+    }, 20000);
 }
 function pushUndo(kind, sid, date, prev, next, name) {
     const token = uid('u');
@@ -2018,6 +2018,7 @@ function viewHome() {
     const absentList = roster.filter((st) => marks[st.id] === 'a');
     const lateList = roster.filter((st) => marks[st.id] === 'l');
     const excusedList = roster.filter((st) => marks[st.id] === 'e');
+    const unmarkedList = roster.filter((st) => !marks[st.id]);
     const unpaidList = roster.filter((st) => !st.paid);
     const present = presentList.length;
     const absent = absentList.length;
@@ -2029,9 +2030,15 @@ function viewHome() {
         absent: { title: 'الغياب النهاردة', people: absentList, note: 'الغياب على حصة النهاردة (' + fmtIso(today) + ').' },
         late: { title: 'متأخرين النهاردة', people: lateList, note: 'التأخير على حصة النهاردة (' + fmtIso(today) + ').' },
         excused: { title: 'مستأذنين النهاردة', people: excusedList, note: 'المستأذن مش بيتحسب غياب ولا بينقص من نسبة الحضور.' },
+        unmarked: { title: 'لسه متسجلش النهاردة', people: unmarkedList, note: 'سجّلهم من صفهم، أو دوس «تحضير المجموعة — الكل حاضر» فوق.' },
         unpaid: { title: 'لسه مدفعوش', people: unpaidList, note: 'علّم «دفع» من تعديل بيانات الطالب، والرقم ينزل.' }
     };
 
+    const unmarked = roster.filter((st) => !marks[st.id]).length;
+    const bulkBar = (canAtt && unmarked)
+        ? '<button type="button" class="f-btn f-btn-primary f-att-cta" data-act="markAllPresent" data-date="' + esc(today) + '">تحضير المجموعة — الكل حاضر</button>' +
+          '<p class="f-hint">اللي لسه متسجلوش بس (' + unmarked + '). بعدها غيّر اللي غايب أو متأخر أو مستأذن من صفه.</p>'
+        : '';
     const rows = roster.length ? '<ul class="f-list f-home-list">' + roster.map((st) => {
         const m = marks[st.id];
         const prev = prevMarkOf(st, today);
@@ -2039,7 +2046,7 @@ function viewHome() {
         const hasNote = !!String(st.note || '').trim();
         const hwv = hwOf(st, today);
         const noteBtn = '<button type="button" class="f-seg-btn is-note' + (hasNote ? ' has-note' : '') + '" data-act="' + (hasNote ? 'noteShow' : 'noteEdit') + '" data-id="' + esc(st.id) + '">ملاحظة</button>';
-        return '<li class="f-home-row">' +
+        return '<li class="f-home-row' + (m ? '' : ' is-unmarked') + '">' +
             '<div class="f-home-name"><span class="f-row-name"><bdi>' + esc(st.name) + '</bdi></span>' +
             (state ? '<span class="f-row-state is-' + esc(m || prev) + '">' + esc(state) + '</span>' : '') + '</div>' +
             '<div class="f-home-acts">' +
@@ -2075,13 +2082,14 @@ function viewHome() {
         (offDay ? '<div class="f-home-last">' +
             '<span>مش يوم حصة. اللي بتسجله هنا بيتحفظ على النهاردة (' + esc(longDate(new Date())) + ').</span>' +
             btn('آخر حصة: ' + longDate(fromIso(lastIso)), 'homeLastLesson', null, 'quiet', true) + '</div>' : '') +
-        card(sec('قايمة الطلبة', roster.length ? studentsWord(roster.length) + ' · ' + longDate(fromIso(today)) : '') + rows) +
+        card(sec('قايمة الطلبة', roster.length ? studentsWord(roster.length) + ' · ' + longDate(fromIso(today)) : '') + bulkBar + rows) +
         (roster.length
             ? '<div class="f-home-counts">' + [
                 { k: 'present', n: present, label: 'حاضر' },
                 { k: 'absent', n: absent, label: 'غائب' },
                 { k: 'late', n: late, label: 'متأخر' },
-                { k: 'excused', n: excusedList.length, label: 'مستأذن' }
+                { k: 'excused', n: excusedList.length, label: 'مستأذن' },
+                { k: 'unmarked', n: unmarked, label: 'لسه متسجلش' }
               ].map((c) =>
                 '<button type="button" class="f-home-count is-tap' + (openList === c.k ? ' is-open' : '') + '" data-act="homeCount" data-id="' + c.k + '" aria-expanded="' + (openList === c.k ? 'true' : 'false') + '">' +
                 '<strong>' + c.n + '</strong><span>' + c.label + '</span><em class="f-home-count-more">القايمة</em></button>'
@@ -3347,8 +3355,8 @@ function reportText(student, cls) {
         'المجموعة: ' + cls.name + ' — ' + cls.subject,
         'المدرس: ' + TEACHER.name,
         '',
-        'الحضور: ' + att.present + ' من ' + Math.max(0, att.marked - att.excused) + ' يوم (' + att.rate + '٪)',
-        'غياب: ' + att.absent + ' — تأخير: ' + att.late + (att.excused ? ' — مستأذن: ' + att.excused : ''),
+        'الحضور: حضر ' + att.present + ' · اتأخر ' + att.late + ' · غاب ' + att.absent + ' · استأذن ' + att.excused,
+        'من ' + Math.max(0, att.marked - att.excused) + ' يوم محسوب من ' + att.marked + ' مسجل — نسبة الحضور ' + att.rate + '٪',
         '',
         'الدرجات:'
     ];
@@ -3395,7 +3403,7 @@ function parentPayload(st, cls) {
         c: cls ? cls.name : '',
         s: cls ? (groupLine(cls) || cls.subject) : '',
         t: TEACHER.name,
-        a: att.rate, m: att.marked, ab: att.absent, lt: att.late,
+        a: att.rate, m: att.marked, ab: att.absent, lt: att.late, exs: att.excused,
         lg: (mine.length ? [mine[mine.length - 1].title, mine[mine.length - 1].score, mine[mine.length - 1].max] : null),
         g: avg === null ? -1 : avg,
         x: mine.slice(-8).map((x) => [x.title, x.score, x.max]),
@@ -3531,6 +3539,7 @@ function viewParent(payload) {
         '<div><span>الحضور</span><strong>' + (Number(d.m) > 0 ? esc(d.a) + '٪' : '—') + '</strong></div>' +
         '<div><span>الغياب</span><strong>' + esc(d.ab) + '</strong></div>' +
         '<div><span>التأخير</span><strong>' + esc(d.lt) + '</strong></div>' +
+        '<div><span>مستأذن</span><strong>' + esc(Number(d.exs) || 0) + '</strong></div>' +
         '<div><span>المتوسط</span><strong>' + (Number(d.g) < 0 ? '—' : esc(d.g) + '٪') + '</strong></div>' +
         '</div>' +
         (d.hw && (Number(d.hw.y) + Number(d.hw.n)) > 0
@@ -3594,7 +3603,7 @@ function buildParentSnapshot(st, cls) {
     return {
         name: st.name, className: cls.name, subject: cls.subject || '',
         group: groupLine(cls) || '', teacher: TEACHER.name,
-        rate: att.rate, marked: att.marked, absent: att.absent, late: att.late,
+        rate: att.rate, marked: att.marked, absent: att.absent, late: att.late, excused: att.excused,
         last: (mine.length ? [mine[mine.length - 1].title, mine[mine.length - 1].score, mine[mine.length - 1].max] : null),
         avg: avg === null ? -1 : avg, rank: place, rankOf: board.length,
         grades: mine.slice(-12).map((g) => ({ t: g.title, s: g.score, m: g.max })),
@@ -3646,7 +3655,8 @@ function parentShareText(p) {
     const hw = p && p.hw;
     const hwTotal = hw ? Number(hw.y) + Number(hw.n) : 0;
     return 'تقرير ' + p.name + ' — ' + (p.className || '') + '\n' +
-        'الحضور ' + (Number(p.marked) > 0 ? p.rate + '٪' : '—') + ' · غياب ' + p.absent + ' · تأخير ' + p.late + '\n' +
+        'الحضور ' + (Number(p.marked) > 0 ? p.rate + '٪' : '—') + ' · غياب ' + p.absent + ' · تأخير ' + p.late +
+        (Number(p.excused) > 0 ? ' · مستأذن ' + p.excused : '') + '\n' +
         (hwTotal > 0 ? 'الواجب: عمل ' + hw.y + ' من ' + hwTotal + ' يوم\n' : '') +
         (p.miss ? 'آخر حاجة فاتته: ' + p.miss[1] + ' يوم ' + shortWhen(p.miss[0]) + '\n' : (Number(p.marked) > 0 ? 'مفيش حاجة فاتته\n' : '')) +
         'المتوسط ' + (Number(p.avg) < 0 ? '—' : p.avg + '٪') + '\n' + TEACHER.name;
@@ -3656,7 +3666,7 @@ function parentLinkFromSnapshot(p) {
     const base = String(location.href).split('#')[0];
     return base + '#/p/' + encodePayload({
         v: 1, n: p.name, c: p.className, s: p.group || '', t: TEACHER.name,
-        a: p.rate, m: p.marked, ab: p.absent, lt: p.late, g: p.avg,
+        a: p.rate, m: p.marked, ab: p.absent, lt: p.late, exs: p.excused, g: p.avg,
         x: (p.grades || []).map((g) => [g.t, g.s, g.m]),
         k: p.skills || [], o: String(p.note || '').slice(0, 220), d: p.updated || todayIso(),
         ty: p.type || '', sp: p.sphone || '', gp: p.gphone || '', tp: p.teacherPhone || '',
@@ -3692,6 +3702,7 @@ function viewParentHome() {
         '<div><span>الحضور</span><strong>' + (Number(p.marked) > 0 ? esc(p.rate) + '٪' : '—') + '</strong></div>' +
         '<div><span>الغياب</span><strong>' + esc(p.absent) + '</strong></div>' +
         '<div><span>التأخير</span><strong>' + esc(p.late) + '</strong></div>' +
+        '<div><span>مستأذن</span><strong>' + esc(Number(p.excused) || 0) + '</strong></div>' +
         '<div><span>المتوسط</span><strong>' + (Number(p.avg) < 0 ? '—' : esc(p.avg) + '٪') + '</strong></div>' +
         '</div>' +
         (p.last ? '<p class="f-parent-rank">آخر درجة: ' + esc(p.last[0]) + ' — <bdi dir="ltr">' + esc(String(p.last[1])) + ' / ' + esc(String(p.last[2])) + '</bdi></p>' : '') +
@@ -4193,7 +4204,7 @@ document.addEventListener('click', (ev) => {
     }
     if (act === 'markAllPresent') {
         if (!cls || !canDo('attendance')) return;
-        const gdate = ui.date || todayIso();
+        const gdate = el.getAttribute('data-date') || ui.date || todayIso();
         const prev = {};
         const todo = [];
         rosterOf(cls.id).forEach((st) => {
@@ -5442,7 +5453,7 @@ function injectStyles() {
         '.f-parent-kicker{color:#0f6b63;font-size:13px;font-weight:700}',
         '.f-parent-name{margin:6px 0 4px;font-size:26px}',
         '.f-parent-sub{margin:0;color:#5B6470;font-size:14px}',
-        '.f-parent-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 14px}',
+        '.f-parent-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:0 0 14px}',
         '.f-parent-grid>div{background:#fff;border:1px solid #E3E6EA;border-radius:14px;padding:12px;text-align:center}',
         '.f-parent-grid span{display:block;color:#6b7280;font-size:12px;margin-bottom:4px}',
         '.f-parent-grid strong{font-size:20px}',
@@ -5459,7 +5470,7 @@ function injectStyles() {
         '.f-search .f-input{flex:1 1 auto;height:46px;min-height:46px;padding:10px 12px}',
         '.f-search .f-btn{flex:0 0 auto;height:46px}',
         '.f-hello-teacher{margin-bottom:12px}',
-        '@media(max-width:520px){.f-parent-grid{grid-template-columns:repeat(2,1fr)}}',
+        '@media(max-width:520px){.f-parent-grid{grid-template-columns:repeat(2,1fr)}.f-parent-grid>div:last-child:nth-child(odd){grid-column:1/-1}}',
         '@media(max-width:640px){.f-doors{grid-template-columns:1fr}}',
         '.f-print-head,.f-print-only,.f-print-foot{display:none}',
         '.f-nudge{border-color:#0f6b63}',
@@ -5675,7 +5686,7 @@ function injectStyles() {
         '.f-row-state.is-e{color:#5B6B7C}',
         '@media(max-width:760px){.f-att-filter{flex-wrap:wrap;overflow:visible}.f-home-acts{width:100%}.f-home-acts .f-seg{flex:1 1 100%;width:100%;max-width:100%;margin-inline-start:0}.f-home-acts .f-seg-btn{min-height:44px;padding:0 10px;font-size:12.5px;flex:0 0 auto}.f-att .f-seg{flex:1 1 100%;width:100%;max-width:100%;margin-inline-start:0}.f-att .f-seg-btn{min-height:44px;padding:0 10px;font-size:12.5px;flex:0 0 auto}}',
         /* عدادات اليوم: أربعة دايماً، حتى لو صفر، وكل واحد بيفتح قايمته */
-        '.f-home-counts{grid-template-columns:repeat(4,1fr);gap:8px}',
+        '.f-home-counts{grid-template-columns:repeat(5,1fr);gap:8px}',
         '.f-home-count{padding:10px 6px}',
         '.f-home-count strong{font-size:20px}',
         '.f-home-count span{font-size:11.5px}',
@@ -5683,6 +5694,11 @@ function injectStyles() {
         '@media(max-width:560px){.f-home-counts{grid-template-columns:repeat(2,1fr)}}',
         '.f-tally-btn{font:inherit;font-size:12px;font-weight:700;border:0;background:none;padding:3px 8px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:32px}',
         '.f-tally-btn.is-on{background:#EEF1F4;box-shadow:inset 0 0 0 1px #dfe4ec}',
+        /* الطالب اللي لسه متسجلش: لون تحذير على الصف نفسه، مش حالة خامسة */
+        '.f-home-row.is-unmarked,.f-home-row.is-unmarked:nth-child(even){background:#F8F5FE;border-inline-start:4px solid #7A4FBF;border-radius:10px;padding-inline-start:8px}',
+        '.f-home-row.is-unmarked .f-row-name{font-weight:800}',
+        '.f-home-row.is-unmarked .f-row-name::before{content:\'\';display:inline-block;width:8px;height:8px;border-radius:50%;background:#7A4FBF;margin-inline-end:6px;vertical-align:middle}',
+        '@media(min-width:900px){.f-home-row.is-unmarked,.f-home-row.is-unmarked:nth-child(even){background:#F8F5FE;border-radius:10px;padding-inline-start:10px}}',
         '.f-exc-add{margin:10px 0 0;padding:10px 0 0;border-top:1px dashed #E3E6EA}',
         '.f-exc-add .f-chips{margin:0 0 8px}'
     ].join('');
