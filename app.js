@@ -593,6 +593,9 @@ const FirebaseApi = {
         firebase.initializeApp(FIREBASE_CONFIG);
         this.auth = firebase.auth();
         this.db = firebase.firestore();
+        /* تخزين محلي: البيانات والتسجيل بيفضلوا على الجهاز والكتابة بتترفع لما النت يرجع */
+        try { await this.db.enablePersistence({ synchronizeTabs: true }); }
+        catch (e) { /* التخزين المحلي مش متاح (تاب مفتوح تاني أو متصفح قديم) — التطبيق بيكمل عادي */ }
     },
     async ensureStorage() {
         if (this.storage) return this.storage;
@@ -1130,7 +1133,119 @@ async function migrateLegacyCodes(api, cls, contactDocs, byId) {
     return 'moved';
 }
 
-const Api = FIREBASE_CONFIG.apiKey ? FirebaseApi : DemoApi;
+const ApiCore = FIREBASE_CONFIG.apiKey ? FirebaseApi : DemoApi;
+/* الكتابة بتمر من هنا: لو النت قاطع بتتحفظ على الجهاز وتروح لوحدها لما يرجع */
+const Api = offlineApi(ApiCore);
+
+/* ==================== أوفلاين: طابور الكتابة ومؤشر الحالة ==================== */
+const Q_KEY = 'fasly.q';
+let Q = [];
+let Q_BUSY = false;
+let Q_FLASH = 0;
+let SW_NEW = '';
+
+function offlineNow() { return (typeof navigator !== 'undefined') && navigator.onLine === false; }
+function isNetError(e) {
+    if (offlineNow()) return true;
+    const raw = String((e && (e.code || e.message)) || '') + ' ' + String((e && e.message) || '');
+    return /unavailable|offline|network|net::|timeout|deadline|failed to get document|client is offline/i.test(raw);
+}
+function qLoad() {
+    try { const v = JSON.parse(localStorage.getItem(Q_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+function qSave() { try { localStorage.setItem(Q_KEY, JSON.stringify(Q)); } catch (e) { /* ignore */ } }
+function qKey(name, args) {
+    if (name === 'setMark' || name === 'setHw') return name + '|' + args[0] + '|' + args[1] + '|' + args[2];
+    if (name === 'setScore') return name + '|' + args[0] + '|' + args[1] + '|' + ((args[2] && args[2].title) || '');
+    return name + '|' + Date.now() + '|' + Math.random().toString(36).slice(2, 7);
+}
+function qAdd(name, args) {
+    const k = qKey(name, args);
+    const at = Q.findIndex((x) => x.k === k);
+    const row = { k: k, n: name, a: args, t: Date.now() };
+    if (at >= 0) Q[at] = row; else Q.push(row);
+    qSave();
+    syncPill();
+}
+function qDrop(k) { Q = Q.filter((x) => x.k !== k); qSave(); syncPill(); }
+
+async function queuedWrite(core, name, args) {
+    if (offlineNow()) {
+        /* بنسجّل النية الأول، وبعدين بنحاول نكتب (لو الكتابة اترفضت بتفضل في الطابور) */
+        qAdd(name, args);
+        try { await core[name].apply(core, args); } catch (e) { /* هتتبعت لما النت يرجع */ }
+        return;
+    }
+    try { return await core[name].apply(core, args); }
+    catch (e) { if (isNetError(e)) { qAdd(name, args); return; } throw e; }
+}
+
+function offlineApi(core) {
+    const WRITES = ['setMark', 'setHw', 'clearDay', 'setScore', 'addAssessment', 'removeAssessment'];
+    return new Proxy(core, {
+        get(t, k) {
+            if (WRITES.indexOf(k) >= 0) return function () { return queuedWrite(t, k, Array.prototype.slice.call(arguments)); };
+            const v = t[k];
+            return typeof v === 'function' ? v.bind(t) : v;
+        }
+    });
+}
+
+async function qDrain() {
+    if (Q_BUSY || offlineNow()) { syncPill(); return; }
+    if (!Q.length) { syncPill(); return; }
+    Q_BUSY = true;
+    const rows = Q.slice();
+    for (const it of rows) {
+        try { await ApiCore[it.n].apply(ApiCore, it.a); qDrop(it.k); }
+        catch (e) { if (isNetError(e)) break; qDrop(it.k); }
+    }
+    /* بنستنى السيرفر يخلص اللي في إيده كمان قبل ما نقول «اترفع» */
+    try {
+        if (ApiCore.db && typeof ApiCore.db.waitForPendingWrites === 'function') await ApiCore.db.waitForPendingWrites();
+    } catch (e) { /* ignore */ }
+    Q_BUSY = false;
+    if (!Q.length) { Q_FLASH = Date.now(); syncPill(); setTimeout(syncPill, 4400); }
+    else syncPill();
+}
+
+/* مؤشر صغير تحت: النت قاطع، ولا فيه حاجة لسه ما اترفعتش، ولا كله وصل */
+function syncPill() {
+    if (typeof document === 'undefined' || !document.body) return;
+    let el = document.getElementById('f-net');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'f-net';
+        el.setAttribute('aria-live', 'polite');
+        document.body.appendChild(el);
+    }
+    const off = offlineNow();
+    const n = Q.length;
+    const justSynced = Q_FLASH && (Date.now() - Q_FLASH) < 4400;
+    let cls = 'f-net';
+    let text = '';
+    if (off) { cls += ' is-on is-off'; text = n ? ('مفيش نت · ' + n + ' لسه ما اترفعوش') : 'مفيش نت · الشغل محفوظ على الجهاز'; }
+    else if (n) { cls += ' is-on is-sync'; text = 'بيرفع ' + n + '…'; }
+    else if (justSynced) { cls += ' is-on is-ok'; text = 'اترفع للسيرفر ✓'; }
+    if (SW_NEW) { cls += ' is-on is-new'; if (!text) text = 'فيه نسخة جديدة'; }
+    el.className = cls;
+    el.innerHTML = (text ? '<span>' + esc(text) + '</span>' : '') +
+        (SW_NEW ? '<button type="button" class="f-net-btn" data-net="reload">حدّث</button>' : '');
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => { syncPill(); qDrain(); });
+    window.addEventListener('offline', () => { syncPill(); });
+    /* النسخة الجديدة بتوصل من صفحة الدخول (index.html) بعد ما تتأكد إن فيه نسخة قديمة شغالة */
+    window.onSwNew = (b) => { SW_NEW = String(b || '1'); syncPill(); };
+    if (window.__swNewBuild) { SW_NEW = String(window.__swNewBuild); }
+    document.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-net]') : null;
+        if (!b) return;
+        if (b.getAttribute('data-net') === 'reload') { SW_NEW = ''; location.reload(); }
+    });
+    Q = qLoad();
+}
 /* =============================== 7. STATE ============================== */
 const PREFS_KEY = 'fasly.prefs';
 const S = {
@@ -1694,6 +1809,7 @@ function undoBar() {
 
 /* مفيش رسالة إنجليزي من Firebase توصل لصاحب الموقع */
 function friendlyError(e) {
+    if (isNetError(e)) return 'النت قاطع. اللي بتسجله محفوظ على الجهاز وبيترفع لوحده أول ما النت يرجع.';
     const raw = String((e && (e.code || e.message)) || '');
     const msg = String((e && e.message) || '');
     if (/too large|file size|max.*size|exceed/i.test(raw) || /too large|file size|max.*size|exceed/i.test(msg)) {
@@ -3909,6 +4025,7 @@ function viewStudent() {
 /* ============================== 21. EVENTS ============================ */
 function render() {
     document.getElementById('app').innerHTML = shell();
+    try { syncPill(); } catch (e) { /* ignore */ }
 }
 
 async function refreshPosts() {
@@ -5699,6 +5816,14 @@ function injectStyles() {
         '.f-home-row.is-marked .f-row-name{font-weight:800}',
         '.f-home-row.is-marked .f-row-name::before{content:\'\';display:inline-block;width:8px;height:8px;border-radius:50%;background:#7A4FBF;margin-inline-end:6px;vertical-align:middle}',
         '@media(min-width:900px){.f-home-row.is-marked,.f-home-row.is-marked:nth-child(even){background:#F8F5FE;border-radius:10px;padding-inline-start:10px}}',
+        /* مؤشر النت: صغير وتحت، مش بيغطي حاجة ومش نافذة */
+        '.f-net{display:none;position:fixed;bottom:10px;inset-inline-start:10px;max-width:calc(100% - 20px);align-items:center;gap:8px;background:#1B1F23;color:#fff;border-radius:999px;padding:6px 13px;font:inherit;font-size:12.5px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.18);z-index:60}',
+        '.f-net.is-on{display:inline-flex}',
+        '.f-net.is-ok{background:#1E7A46}',
+        '.f-net.is-sync{background:#0F766E}',
+        '.f-net.is-new{background:#0B5D56}',
+        '.f-net span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+        '.f-net-btn{font:inherit;font-size:12px;font-weight:800;background:#fff;color:#1B1F23;border:0;border-radius:999px;padding:4px 12px;min-height:30px;cursor:pointer}',
         '.f-exc-add{margin:10px 0 0;padding:10px 0 0;border-top:1px dashed #E3E6EA}',
         '.f-exc-add .f-chips{margin:0 0 8px}'
     ].join('');
@@ -5720,6 +5845,8 @@ async function boot() {
     }
     S.booting = false;
     render();
+    syncPill();
+    if (!offlineNow()) qDrain();
 
     if (Api.mode === 'firebase') {
         Api.auth.onAuthStateChanged(async (u) => {
