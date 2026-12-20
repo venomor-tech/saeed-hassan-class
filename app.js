@@ -1282,6 +1282,10 @@ function canSee(st, key) {
 const card = (inner, cls) => '<div class="f-card' + (cls ? ' ' + cls : '') + '">' + inner + '</div>';
 const sec = (title, hint) => '<div class="f-sec"><h2 class="f-sec-title">' + esc(title) + '</h2>' + (hint ? '<span class="f-sec-hint">' + esc(hint) + '</span>' : '') + '</div>';
 const empty = (t) => '<p class="f-empty">' + esc(t) + '</p>';
+/* فاضي ومعاه فعل: مش رسالة سايبة لوحدها */
+const emptyAddStudent = (t) => empty(t) +
+    '<div class="f-stu-actions"><a class="f-btn f-btn-primary f-btn-inline" href="#/students" data-act="toggleAddStudent">ضيف طالب</a>' +
+    '<a class="f-btn f-btn-quiet f-btn-inline" href="#/classes">الأقسام</a></div>';
 const btn = (label, act, data, variant, small) =>
     '<button type="button" class="f-btn' + (variant ? ' f-btn-' + variant : '') + (small ? ' f-btn-sm' : '') + '" data-act="' + act + '"' +
     (data ? Object.keys(data).map((k) => ' data-' + k + '="' + esc(data[k]) + '"').join('') : '') + '>' + esc(label) + '</button>';
@@ -1482,7 +1486,7 @@ function shell() {
     if (S.route === '/privacy') return '<div class="f-app">' + viewPrivacy() + '</div>';
     if (S.route && S.route.indexOf('/p/') === 0) return '<div class="f-app">' + viewParent(S.route.slice(3)) + printFoot() + '</div>';
     if (S.booting) return '<div class="f-app"><div class="f-loading">لحظة…</div></div>';
-    if (!S.user) return '<div class="f-app">' + gate() + '</div>';
+    if (!S.user) return '<div class="f-app">' + (S.err ? errBar() : '') + gate() + '</div>';
     if (S.user.role === 'parent') {
         return '<div class="f-app">' + topbarParent() + '<main class="f-main">' + viewParentHome() + '</main>' + footer() + printFoot() + '</div>';
     }
@@ -1643,7 +1647,8 @@ function moreSheet() {
 /* رسالة الخطأ تظهر فوق المحتوى، عشان اللي بيكتب يشوفها من غير ما ينزل لتحت */
 function errBar() {
     if (!S.err) return '';
-    return '<div class="f-errbar" role="alert">' + esc(S.err) + '</div>';
+    return '<div class="f-errbar" role="alert"><span>' + esc(S.err) + '</span>' +
+        '<button type="button" class="f-errbar-btn" data-act="retryLoad">جرّب تاني</button></div>';
 }
 
 /* تسجيل غلط بيوصل لولي الأمر. الشريط ده بيدي فرصة ترجع باللي عملته */
@@ -2900,7 +2905,31 @@ function viewAttendance() {
         '<button type="button" class="f-lesson-arrow" data-act="attStep" data-step="1">‹ التالي</button>' +
         '</div>';
 
-    const rows = roster.length ? '<ul class="f-list">' + roster.map((st) => {
+    const aq = String(S.ui.attQ || '').trim();
+    const akq = arKey(aq);
+    const afilter = String(S.ui.attFilter || '');
+    const visible = roster.filter((st) => {
+        if (akq && arKey(st.name).indexOf(akq) < 0) return false;
+        const m = marks[st.id];
+        if (afilter === 'left') return !m;
+        if (afilter === 'a') return m === 'a';
+        if (afilter === 'l') return m === 'l';
+        if (afilter === 'e') return m === 'e';
+        return true;
+    });
+    const filterBar = roster.length ? '<div class="f-chips f-att-filter" role="group" aria-label="فلتر الحضور">' +
+        [['', 'الكل'], ['left', 'لسه ما اتسجلوش'], ['a', 'الغائبين'], ['l', 'المتأخرين'], ['e', 'المستأذنين']].map(([k, label]) =>
+            '<button type="button" class="f-chip' + (afilter === k ? ' is-on' : '') + '" data-act="attFilter" data-key="' + k + '">' + esc(label) + '</button>').join('') +
+        '</div>' : '';
+    const searchBar = roster.length > 20
+        ? '<form class="f-search" data-submit="searchAtt">' +
+          '<input class="f-input" data-model="attQ" value="' + esc(aq) + '" placeholder="دوّر على طالب في المجموعة">' +
+          '<button type="button" data-act="submit" class="f-btn f-btn-quiet">دوّر</button>' +
+          (aq ? '<button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="clearAttQ">امسح</button>' : '') +
+          '</form>'
+        : '';
+
+    const rows = visible.length ? '<ul class="f-list">' + visible.map((st) => {
         const m = marks[st.id];
         const eff = m || 'p';
         const hwv = hwOf(st, date);
@@ -2916,7 +2945,10 @@ function viewAttendance() {
                   '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">لا</button>'
                 : (hwv ? '<span class="f-pill is-' + (hwv === 'y' ? 'p' : 'a') + '">واجب: ' + (hwv === 'y' ? 'عمل' : 'لا') + '</span>' : '')) +
             '</span></li>';
-    }).join('') + '</ul>' : empty('مافيش طلاب في المجموعة دي.');
+    }).join('') + '</ul>'
+        : (roster.length
+            ? card(empty('مفيش حد في الفلتر ده.') + '<div class="f-stu-actions"><button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="attFilter" data-key="">شوف الكل</button></div>')
+            : emptyAddStudent('مافيش طلاب في المجموعة دي لسه. ضيف أول طالب وارجع سجّل حضورهم.'));
 
     const prev = prevLessonOf(cls, date);
     const prevBtn = (canAtt && prev)
@@ -2929,6 +2961,8 @@ function viewAttendance() {
             : '') +
         (prevBtn ? '<div class="f-prev-row">' + prevBtn + '<span class="f-hint">بينسخ حالات الحصة اللي قبلها، وبعدها غيّر الاستثناءات.</span></div>' : '') +
         (canAtt ? '<p class="f-hint f-att-hint">دوس على حالة الطالب تنقّل بين: حاضر ← غائب ← متأخر ← مستأذن</p>' : '') +
+        searchBar +
+        filterBar +
         '<p class="f-tally"><span class="f-tally-p">حاضر <bdi>' + counts.p + '</bdi></span>' +
         '<span class="f-tally-a">غائب <bdi>' + counts.a + '</bdi></span>' +
         '<span class="f-tally-l">متأخر <bdi>' + counts.l + '</bdi></span>' +
@@ -3306,7 +3340,7 @@ function viewReport() {
     if (!cls) return card(empty('ضيف مجموعة الأول من صفحة «الأقسام».'));
     const roster = rosterOf(cls.id);
     const student = roster.find((s) => s.id === S.ui.reportStudent) || roster[0];
-    if (!student) return card(empty('ضيف طلاب الأول من صفحة «الطلاب».'));
+    if (!student) return card(emptyAddStudent('ضيف طلاب الأول من صفحة «الطلاب»، وبعدها التقرير هيتعمل لوحده.'));
 
     const att = studentAttendance(student);
     const mine = gradesOf(student);
@@ -3357,7 +3391,7 @@ function viewReport() {
 /* تقرير المجموعة: كل الطلبة في جدول واحد */
 function groupReportCard(cls) {
     const roster = rosterOf(cls.id);
-    if (!roster.length) return card(empty('مافيش طلاب في المجموعة دي.'));
+    if (!roster.length) return card(emptyAddStudent('مافيش طلاب في المجموعة دي لسه، فمفيش حاجة تتجمع.'));
     const rows = roster.map((st) => {
         const att = studentAttendance(st);
         const avg = studentAverage(st);
@@ -3714,7 +3748,7 @@ function viewStudent() {
                 '<button type="button" class="f-chip' + (c.id === S.classId ? ' is-on' : '') + '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(c.name) + '</button>').join('') + '</div>' +
             (rosterOf(S.classId).length ? '<div class="f-chips" role="group" aria-label="اختيار الطالب">' + rosterOf(S.classId).map((st) =>
                 '<button type="button" class="f-chip" data-act="pickMe" data-id="' + esc(st.id) + '">' + esc(st.name) + '</button>').join('') + '</div>'
-                : empty('مافيش طلاب في المجموعة دي.')));
+                : emptyAddStudent('مافيش طلاب في المجموعة دي لسه.')));
     }
 
     if (isBannedNow(student.banned)) {
@@ -3861,6 +3895,7 @@ async function syncBoard(classId) {
 }
 
 function setRoute() {
+    if (S.ui && S.ui.exportMsg) S.ui.exportMsg = '';
     S.route = (location.hash || '#/').slice(1) || '/';
     S.err = '';
 }
@@ -3945,13 +3980,21 @@ document.addEventListener('click', (ev) => {
         try { window.open(url, '_blank'); } catch (e) { /* المتصفح منع النافذة */ }
         S.ui.waPreview = null;
         S.ui.waText = null;
-        S.ui.acctMsg = 'اتفتح واتساب بالرسالة، واتسجل إنك بعت تقرير ' + w.name + '.';
-        S.ui.acctErr = false;
+        S.ui.acctMsg = '';
+        S.ui.exportMsg = 'اتفتح واتساب بالرسالة، واتسجل إنك بعت تقرير ' + w.name + '.';
         guard(async () => {
             await Api.addReport(w.cid, w.sid, { at: new Date().toISOString(), to: w.phone || '', kind: 'report' });
             await refresh();
         });
         render();
+        return;
+    }
+    if (act === 'attFilter') { S.ui.attFilter = el.getAttribute('data-key') || ''; render(); return; }
+    if (act === 'clearAttQ') { S.ui.attQ = ''; render(); return; }
+    if (act === 'retryLoad') {
+        S.err = '';
+        render();
+        guard(async () => { await refresh(); });
         return;
     }
     if (act === 'openMore') { S.ui.moreOpen = true; render(); return; }
@@ -4850,6 +4893,10 @@ function runSubmit(kind) {
         });
         return;
     }
+    if (kind === 'searchAtt') {
+        render();
+        return;
+    }
     if (kind === 'sendParentMsg') {
         const roster = cls ? rosterOf(cls.id) : [];
         const st = roster.find((x) => x.id === ui.reportStudent) || roster[0];
@@ -5369,6 +5416,10 @@ function injectStyles() {
         '.f-note-actions .f-btn{min-height:28px;padding:2px 10px;font-size:11.5px}',
         '.f-hw{display:inline-flex;gap:5px;align-items:center}',
         '.f-typebar{margin:0 0 10px}',
+        '.f-errbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}',
+        '.f-errbar-btn{flex:0 0 auto;font:inherit;font-size:12.5px;font-weight:700;color:var(--f-red);background:#fff;border:1px solid #f6c9c9;border-radius:9px;padding:6px 12px;cursor:pointer}',
+        '.f-att-filter{margin:0 0 8px;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px}',
+        '.f-att-filter .f-chip{flex:0 0 auto}',
         '.f-prev-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 8px}',
         '.f-prev-row .f-hint{margin:0;flex:1 1 180px}',
         '.f-report-line{margin:0 0 10px;padding:8px 12px;border-radius:11px;background:#fff;border:1px solid var(--f-line);font-size:12.5px;color:var(--f-ink2)}',
