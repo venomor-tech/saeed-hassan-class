@@ -2879,7 +2879,7 @@ function classForm(editing) {
     const yearSel = listField({ label: 'السنة الدراسية', model: 'clsYear', list: years, cur: yearNow, kind: 'year' });
     const typeSel = listField({ label: 'نوع الطالب', model: 'clsType', list: types, cur: typeNow, kind: 'type' });
     /* جوه قسم موجود: السنة والنوع جايين من القسم، مش بنسأله تاني */
-    const deptFixed = inDept
+    const deptFixed = (inDept || editing)
         ? '<div class="f-dept-fixed"><span>السنة الدراسية: <b>' + esc(yearNow) + '</b></span>' +
           '<span>نوع الطالب: <b>' + esc(typeNow) + '</b></span>' +
           '<span class="f-dept-fixed-note">جايين من القسم ده، ومش بيتغيروا هنا</span></div>'
@@ -2912,7 +2912,7 @@ function classForm(editing) {
     return card(sec(title, hint) +
         '<form class="f-form f-form-cls" data-submit="' + (editing ? 'saveClass' : 'addClass') + '">' +
         '<fieldset class="f-fblock acc-0"><legend class="f-fblock-t">القسم والمادة</legend>' +
-        (inDept ? deptFixed : '<div class="f-form-row' + ((ui.typesOpen || ui.yearsOpen) ? ' has-open' : '') + '">' + yearSel + typeSel + '</div>') +
+        ((inDept || editing) ? deptFixed : '<div class="f-form-row' + ((ui.typesOpen || ui.yearsOpen) ? ' has-open' : '') + '">' + yearSel + typeSel + '</div>') +
         '<div class="f-form-row"><label class="f-field"><span class="f-field-label">المادة</span>' +
         '<input class="f-input" data-model="clsSubject" value="' + esc(ui.clsSubject || '') + '" placeholder="لغة عربية"></label>' +
         '<label class="f-field"><span class="f-field-label">المرحلة</span>' +
@@ -5434,8 +5434,10 @@ document.addEventListener('click', (ev) => {
         return;
     }
     if (act === 'asstPerm') {
+        /* data-key هنا، مش akey: akey معرّف جوه فرع aPerm بس، فكان بينضرب ReferenceError ومفيش حاجة بتحصل */
+        const pkey = el.getAttribute('data-key');
         ui.asstPerms = Object.assign({}, ui.asstPerms || {});
-        ui.asstPerms[akey] = !ui.asstPerms[akey];
+        ui.asstPerms[pkey] = !ui.asstPerms[pkey];
         render();
         return;
     }
@@ -5892,6 +5894,11 @@ function runSubmit(kind) {
             if (String(ui.clsWa || '').trim()) sec.waGroup = fixUrl(ui.clsWa);
             if (String(ui.clsPay || '').trim()) sec.payUrl = fixUrl(ui.clsPay);
             if (String(ui.clsTeacherPhone || '').trim()) sec.teacherPhone = String(ui.clsTeacherPhone).trim();
+            if (inDept) {
+                const parts = String(ui.clsDept || '').split('|');
+                if (parts[0]) sec.year = parts[0];
+                if (parts[1]) sec.type = parts[1];
+            }
             if (!inDept) {
                 /* قسم لوحده: بيتسجل فاضي من غير مجموعات، والمجموعات بتتضاف بعدين من كارت القسم */
                 const emptyCode = randomCode();
