@@ -1942,7 +1942,7 @@ function prevMarkOf(st, today) {
     const days = Object.keys(marks).filter((d) => marks[d] && d !== today).sort();
     return days.length ? marks[days[days.length - 1]] : '';
 }
-const PREV_WORD = { p: 'حضر', a: 'غاب', l: 'اتأخر' };
+const PREV_WORD = { p: 'حضر', a: 'غاب', l: 'اتأخر', e: 'استأذن' };
 
 function viewHome() {
     const cls = currentClass();
@@ -1999,7 +1999,7 @@ function viewHome() {
             '<div class="f-home-acts">' +
             (canAtt || canHw
                 ? '<span class="f-seg">' +
-                  (canAtt ? ['p', 'l', 'a'].map((k) =>
+                  (canAtt ? ['p', 'l', 'a', 'e'].map((k) =>
                     '<button type="button" class="f-seg-btn is-' + k + (m === k ? ' is-on' : '') + '" data-act="mark" data-id="' + esc(st.id) + '" data-mark="' + k + '" data-date="' + esc(today) + '">' + MARK_LABEL[k] + '</button>'
                   ).join('') : '') +
                   (canHw
@@ -2956,14 +2956,15 @@ function viewAttendance() {
 
     const rows = visible.length ? '<ul class="f-list">' + visible.map((st) => {
         const m = marks[st.id];
-        const eff = m || 'p';
         const hwv = hwOf(st, date);
         return '<li class="f-att' + (m ? '' : ' is-new') + '">' +
             '<button type="button" class="f-att-name" data-act="openStudent" data-id="' + esc(st.id) + '"><bdi>' + esc(st.name) + '</bdi></button>' +
             '<span class="f-seg">' +
             (canAtt
-                ? '<button type="button" class="f-mark is-' + eff + '" data-act="markCycle" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '" aria-label="' + esc(MARK_LABEL[eff] + ' — دوس تغيّرها') + '">' +
-                  esc(MARK_LABEL[eff]) + '<span class="f-mark-chev" aria-hidden="true">‹</span></button>'
+                ? ['p', 'l', 'a', 'e'].map((k) =>
+                    '<button type="button" class="f-seg-btn is-' + k + (m === k ? ' is-on' : '') + '" data-act="mark" data-id="' + esc(st.id) + '" data-mark="' + k + '" data-date="' + esc(date) + '"' +
+                    (m === k ? ' aria-pressed="true"' : ' aria-pressed="false"') + '>' + MARK_LABEL[k] + '</button>'
+                  ).join('')
                 : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>') +
             (canHw
                 ? '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">سلّم الواجب</button>' +
@@ -2985,7 +2986,7 @@ function viewAttendance() {
               '<p class="f-hint">اللي لسه متسجلوش باينين «حاضر». دوس الزرار ده يتسجلوا كلهم مرة واحدة، وبعدها غيّر اللي غايب أو متأخر بالضغط على حالته.</p>'
             : '') +
         (prevBtn ? '<div class="f-prev-row">' + prevBtn + '<span class="f-hint">بينسخ الحضور بس من حصة ' + esc(shortDate(prev ? prev.date : '')) + '، ويستبدل تسجيل النهاردة. الواجب مش بيتنسخ.</span></div>' : '') +
-        (canAtt ? '<p class="f-hint f-att-hint">دوس على حالة الطالب تنقّل بين: حاضر ← غائب ← متأخر ← مستأذن</p>' : '') +
+        (canAtt ? '<p class="f-hint f-att-hint">دوس على الحالة اللي عايزها جنب اسم الطالب: حاضر، متأخر، غائب، أو مستأذن.</p>' : '') +
         searchBar +
         filterBar +
         '<p class="f-tally">' +
@@ -3017,12 +3018,12 @@ function viewAttendance() {
 function logDays(cls) {
     const roster = rosterOf(cls.id);
     return attendanceDates(cls.id).slice().sort().reverse().map((d) => {
-        const m = { p: 0, a: 0, l: 0, none: 0 };
+        const m = { p: 0, a: 0, l: 0, e: 0, none: 0 };
         roster.forEach((st) => {
             const k = (st.attendance || {})[d] || 'none';
             m[m[k] === undefined ? 'none' : k] += 1;
         });
-        return { date: d, p: m.p, a: m.a, l: m.l, none: m.none, marked: m.p + m.a + m.l };
+        return { date: d, p: m.p, a: m.a, l: m.l, e: m.e, none: m.none, marked: m.p + m.a + m.l + m.e };
     });
 }
 
@@ -3040,6 +3041,7 @@ function viewAttendanceLog() {
             '<p class="f-tally"><span>حاضر <bdi>' + t.present + '</bdi></span>' +
             '<span class="f-tally-a">غائب <bdi>' + t.absent + '</bdi></span>' +
             '<span class="f-tally-l">متأخر <bdi>' + t.late + '</bdi></span>' +
+            (t.excused ? '<span class="f-tally-e">مستأذن <bdi>' + t.excused + '</bdi></span>' : '') +
             '<span>النسبة <bdi>' + t.rate + '٪</bdi></span></p>' +
             (days.length
                 ? '<ul class="f-list">' + days.map((d) => '<li class="f-att"><span class="f-att-name">' + esc(longDateFullIso(d)) + '</span>' +
@@ -3063,21 +3065,22 @@ function viewAttendanceLog() {
         const t = studentAttendance(st);
         return '<li class="f-att"><button type="button" class="f-log-row" data-act="logStudent" data-id="' + esc(st.id) + '">' +
             '<span class="f-att-name">' + esc(st.name) + '</span>' +
-            '<span class="f-row-sub">حاضر ' + t.present + ' · غائب ' + t.absent + ' · متأخر ' + t.late + ' · ' + t.rate + '٪</span></button></li>';
+            '<span class="f-row-sub">حاضر ' + t.present + ' · غائب ' + t.absent + ' · متأخر ' + t.late +
+            (t.excused ? ' · مستأذن ' + t.excused : '') + ' · ' + t.rate + '٪</span></button></li>';
     }).join('') + '</ul>' : empty('مفيش طلاب في المجموعة دي.');
 
     const dayRows = '<ul class="f-list">' + days.map((d) =>
         '<li class="f-att f-att-day"><div class="f-log-day">' +
         '<span class="f-att-name">' + esc(longDateFullIso(d.date)) + '</span>' +
         '<span class="f-row-sub">حاضر ' + d.p + ' · غائب ' + d.a + ' · متأخر ' + d.l +
-        (d.none ? ' · لسه ' + d.none : '') + '</span></div>' +
+        (d.e ? ' · مستأذن ' + d.e : '') + (d.none ? ' · لسه ' + d.none : '') + '</span></div>' +
         btn('افتح اليوم', 'logDay', { id: d.date }, 'quiet', true) + '</li>').join('') + '</ul>';
 
     return card(sec('سجل الحضور', deptLabel(cls) + ' · ' + className(cls)) +
         '<div class="f-stu-actions">' + btn('اطبع السجل', 'print', null, 'quiet', true) + '</div>') +
         '<p class="f-p">السجل فيه ' + daysWord(days.length) + ' و' + marksWord(marks) + '، من ' +
         esc(longDateFullIso(first)) + ' لـ ' + esc(longDateFullIso(last)) + '. كل يوم وراه زرار يفتحه، وكل طالب تقدر تشوف أيامه.</p>' +
-        card(sec('الطلبة', 'حاضر / غائب / متأخر لكل طالب') + students) +
+        card(sec('الطلبة', 'حاضر / غائب / متأخر / مستأذن لكل طالب') + students) +
         card(sec('الأيام', 'من الأحدث للأقدم') + dayRows);
 }
 
@@ -3300,8 +3303,8 @@ function reportText(student, cls) {
         'المجموعة: ' + cls.name + ' — ' + cls.subject,
         'المدرس: ' + TEACHER.name,
         '',
-        'الحضور: ' + att.present + ' من ' + att.marked + ' يوم (' + att.rate + '٪)',
-        'غياب: ' + att.absent + ' — تأخير: ' + att.late,
+        'الحضور: ' + att.present + ' من ' + Math.max(0, att.marked - att.excused) + ' يوم (' + att.rate + '٪)',
+        'غياب: ' + att.absent + ' — تأخير: ' + att.late + (att.excused ? ' — مستأذن: ' + att.excused : ''),
         '',
         'الدرجات:'
     ];
@@ -3400,7 +3403,8 @@ function viewReport() {
             '<div><span>الحضور</span><strong>' + att.rate + '٪</strong></div>' +
             '<div><span>أيام مسجّلة</span><strong>' + att.marked + '</strong></div>' +
             '<div><span>غياب</span><strong class="' + (att.absent ? 'is-bad' : '') + '">' + att.absent + '</strong></div>' +
-            '<div><span>تأخير</span><strong class="' + (att.late ? 'is-warn' : '') + '">' + att.late + '</strong></div></div>' +
+            '<div><span>تأخير</span><strong class="' + (att.late ? 'is-warn' : '') + '">' + att.late + '</strong></div>' +
+            (att.excused ? '<div><span>مستأذن</span><strong>' + att.excused + '</strong></div>' : '') + '</div>' +
             '<table class="f-table"><thead><tr><th>التقييم</th><th>الدرجة</th><th>النسبة</th></tr></thead><tbody>' +
             (mine.length ? mine.map((g) => '<tr><td>' + esc(g.title) + '</td><td><bdi dir="ltr">' + g.score + ' / ' + g.max + '</bdi></td><td>' + Math.round(gradePct(g)) + '٪</td></tr>').join('')
                 : '<tr><td colspan="3">مافيش درجات لسه.</td></tr>') +
@@ -3436,7 +3440,7 @@ function groupReportCard(cls) {
         const vals = rows.map((r) => r.avg).filter((v) => v !== null);
         return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
     })();
-    const marked = rows.reduce((n, r) => n + r.att.marked, 0);
+    const marked = rows.reduce((n, r) => n + Math.max(0, r.att.marked - r.att.excused), 0);
     const present = rows.reduce((n, r) => n + r.att.present + r.att.late * 0.5, 0);
     const rate = marked ? Math.round((present / marked) * 100) : 0;
     const hwBad = rows.reduce((n, r) => n + r.hw.n, 0);
@@ -5606,7 +5610,14 @@ function injectStyles() {
         '.f-actions .f-btn{flex:0 0 auto}',
         '.f-form-row > .f-btn,.f-form-row > .f-actions,.f-form-row > .f-field > .f-btn{flex:0 0 auto}',
         '@media(min-width:900px){.f-home-row:nth-child(even){background:none;border-radius:0}.f-home-row{padding:12px 2px;margin:0}.f-home-name{flex:1 1 240px;max-width:100%}.f-log-cta{flex-direction:row}.f-log-cta .f-btn{width:auto}.f-home-head{justify-content:flex-start}}',
-        '@media screen and (min-width:1100px){.f-app{max-width:1080px}.f-main{max-width:1080px}.f-studentcard{max-width:1000px}.f-parent{max-width:1000px}.f-card{padding:20px 24px}}'
+        '@media screen and (min-width:1100px){.f-app{max-width:1080px}.f-main{max-width:1080px}.f-studentcard{max-width:1000px}.f-parent{max-width:1000px}.f-card{padding:20px 24px}}',
+        /* الحالات الأربعة: الصف بيلف على سطر تاني بدل ما يخرج برة الشاشة */
+        '.f-seg{flex-wrap:wrap;min-width:0}',
+        '.f-att .f-seg{flex:0 1 auto;max-width:100%}',
+        '.f-seg-btn.is-on.is-e{background:#E8EEF5;border-color:#c3d3e3;color:#2C4A66;font-weight:700}',
+        '.f-pill.is-e{background:#E8EEF5;color:#2C4A66}',
+        '.f-row-state.is-e{color:#5B6B7C}',
+        '@media(max-width:760px){.f-att-filter{flex-wrap:wrap;overflow:visible}.f-home-acts{width:100%}.f-home-acts .f-seg{flex:1 1 100%;width:100%;max-width:100%;margin-inline-start:0}.f-home-acts .f-seg-btn{min-height:44px;padding:0 10px;font-size:12.5px;flex:0 0 auto}.f-att .f-seg{flex:1 1 100%;width:100%;max-width:100%;margin-inline-start:0}.f-att .f-seg-btn{min-height:44px;padding:0 10px;font-size:12.5px;flex:0 0 auto}}'
     ].join('');
     document.head.appendChild(el);
 }
