@@ -2856,6 +2856,19 @@ function stepLessonDate(cls, date, step) {
     return date || todayIso();
 }
 
+/* آخر حصة متسجلة قبل اليوم ده، وحالات طلابها */
+function prevLessonOf(cls, date) {
+    const days = attendanceDates(cls.id).filter((d) => d < date).sort();
+    if (!days.length) return null;
+    const d = days[days.length - 1];
+    const marks = {};
+    rosterOf(cls.id).forEach((st) => {
+        const m = (st.attendance || {})[d];
+        if (m) marks[st.id] = m;
+    });
+    return Object.keys(marks).length ? { date: d, marks: marks } : null;
+}
+
 /* رقم الحصة: ترتيب الأيام المسجلة لحد اليوم ده */
 function lessonNo(cls, date) {
     return attendanceDates(cls.id).filter((x) => x <= date).length;
@@ -2905,11 +2918,16 @@ function viewAttendance() {
             '</span></li>';
     }).join('') + '</ul>' : empty('مافيش طلاب في المجموعة دي.');
 
+    const prev = prevLessonOf(cls, date);
+    const prevBtn = (canAtt && prev)
+        ? btn('انسخ من الحصة اللي فاتت (' + shortDate(prev.date) + ')', 'copyPrev', { date: date }, 'quiet')
+        : '';
     return card(head +
         (canAtt && left
             ? '<button type="button" class="f-btn f-btn-primary f-att-cta" data-act="markAllPresent">تحضير المجموعة — الكل حاضر</button>' +
               '<p class="f-hint">اللي لسه متسجلوش باينين «حاضر». دوس الزرار ده يتسجلوا كلهم مرة واحدة، وبعدها غيّر اللي غايب أو متأخر بالضغط على حالته.</p>'
             : '') +
+        (prevBtn ? '<div class="f-prev-row">' + prevBtn + '<span class="f-hint">بينسخ حالات الحصة اللي قبلها، وبعدها غيّر الاستثناءات.</span></div>' : '') +
         (canAtt ? '<p class="f-hint f-att-hint">دوس على حالة الطالب تنقّل بين: حاضر ← غائب ← متأخر ← مستأذن</p>' : '') +
         '<p class="f-tally"><span class="f-tally-p">حاضر <bdi>' + counts.p + '</bdi></span>' +
         '<span class="f-tally-a">غائب <bdi>' + counts.a + '</bdi></span>' +
@@ -3977,6 +3995,36 @@ document.addEventListener('click', (ev) => {
                 throw e;
             }
             Promise.resolve(syncBoard(cls.id)).catch(() => {});
+        });
+        return;
+    }
+    if (act === 'copyPrev') {
+        if (!cls || !canDo('attendance')) return;
+        const cdate = ui.date || todayIso();
+        const from = prevLessonOf(cls, cdate);
+        if (!from) { ui.attMsg = 'مفيش حصة متسجلة قبل كده تنسخ منها.'; render(); return; }
+        const prev = {};
+        const todo = [];
+        rosterOf(cls.id).forEach((st) => {
+            prev[st.id] = (st.attendance || {})[cdate] || '';
+            const want = from.marks[st.id];
+            if (want && prev[st.id] !== want) todo.push({ id: st.id, mark: want });
+        });
+        if (!todo.length) { ui.attMsg = 'اليوم متسجل زي الحصة اللي فاتت خلاص.'; render(); return; }
+        todo.forEach((t) => {
+            const st = S.students.find((x) => x.id === t.id);
+            if (!st) return;
+            const next = Object.assign({}, st.attendance || {});
+            next[cdate] = t.mark;
+            st.attendance = next;
+        });
+        ui.attMsg = '';
+        pushUndoGroup(cdate, prev, todo.length);
+        S.err = '';
+        render();
+        guard(async () => {
+            for (const t of todo) await Api.setMark(cls.id, t.id, cdate, t.mark);
+            await syncBoard(cls.id);
         });
         return;
     }
@@ -5321,6 +5369,8 @@ function injectStyles() {
         '.f-note-actions .f-btn{min-height:28px;padding:2px 10px;font-size:11.5px}',
         '.f-hw{display:inline-flex;gap:5px;align-items:center}',
         '.f-typebar{margin:0 0 10px}',
+        '.f-prev-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 8px}',
+        '.f-prev-row .f-hint{margin:0;flex:1 1 180px}',
         '.f-report-line{margin:0 0 10px;padding:8px 12px;border-radius:11px;background:#fff;border:1px solid var(--f-line);font-size:12.5px;color:var(--f-ink2)}',
         '.f-wa-text{min-height:200px;font-size:13px;line-height:1.7}',
         '.f-backup{margin:12px 0 0}',
