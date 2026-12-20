@@ -1367,7 +1367,10 @@ function dateForDay(dow) {
     return isoOf(d);
 }
 
-function currentClass() { return S.classes.find((c) => c.id === S.classId) || S.classes[0] || null; }
+/* قسم من غير مجموعات بيتسجل كصف فيه placeholder: بيبان في الأقسام، ومش بيتحسب مجموعة */
+function isPh(c) { return !!(c && c.placeholder); }
+function classList() { return S.classes.filter((c) => !isPh(c)); }
+function currentClass() { return classList().find((c) => c.id === S.classId) || classList()[0] || null; }
 /* ترتيب ثابت: القايمة بتتقرأ بالاسم، فالطلبة مايتبدلوش مكانهم بين حفظ وتاني */
 function rosterOf(classId) {
     return S.students.filter((s) => s.classId === classId)
@@ -1589,7 +1592,7 @@ function deptLabel(c) { return yearOf(c) + ' · ' + typeOf(c); }
 function accClass(i) { return 'acc-' + (((Number(i) || 0) % 4) + 4) % 4; }
 function accClass6(i) { return 'acc-' + (((Number(i) || 0) % 6) + 6) % 6; }
 function deptIndexIn(key) { const i = depts().findIndex((x) => x.key === key); return i < 0 ? 0 : i; }
-function deptSubject(d) { const c = d.groups && d.groups[0]; return (c && c.subject) || TEACHER.subject; }
+function deptSubject(d) { const c = d.groups && d.groups[0]; return (c && c.subject) || (d.ph && d.ph.subject) || TEACHER.subject; }
 function deptDays(d) {
     const set = [];
     (d.groups || []).forEach((c) => classDays(c).forEach((n) => { if (set.indexOf(n) < 0) set.push(n); }));
@@ -1597,6 +1600,7 @@ function deptDays(d) {
     return set.length ? set.map((n) => DAYS[n]).join(' و') : '';
 }
 function deptAudience(d) {
+    if (!(d.groups || []).length) return 'الكل';
     const labels = (d.groups || []).map((c) => audienceLabel(c.audience, rosterOf(c.id)));
     const uniq = labels.filter((v, i) => labels.indexOf(v) === i);
     return uniq.length === 1 ? uniq[0] : 'مختلف';
@@ -1612,7 +1616,8 @@ function depts() {
     const map = {};
     S.classes.forEach((c) => {
         const k = deptKeyOf(c);
-        if (!map[k]) map[k] = { key: k, year: yearOf(c), type: typeOf(c), groups: [] };
+        if (!map[k]) map[k] = { key: k, year: yearOf(c), type: typeOf(c), groups: [], ph: null };
+        if (isPh(c)) { if (!map[k].ph) map[k].ph = c; return; }
         map[k].groups.push(c);
     });
     return Object.keys(map).map((k) => map[k]).sort((a, b) => deptOrder(a) - deptOrder(b));
@@ -1657,9 +1662,10 @@ function deptPicker(ui) {
 }
 
 function classChips() {
-    if (!S.classes.length) return '';
+    const all = classList();
+    if (!all.length) return '';
     const cur = currentClass();
-    return '<div class="f-chips" role="group" aria-label="اختيار المجموعة">' + S.classes.map((c) =>
+    return '<div class="f-chips" role="group" aria-label="اختيار المجموعة">' + all.map((c) =>
         '<button type="button" class="f-chip' + (cur && c.id === cur.id ? ' is-on' : '') + '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(className(c)) + '</button>'
     ).join('') + '</div>';
 }
@@ -2806,7 +2812,9 @@ function viewClasses() {
             (dayLine ? ' · ' + esc(dayLine) : '') + '</div>' +
             '<p class="f-dept-see">يشوفه: ' + esc(deptAudience(d)) + '</p>' +
             '</div>' +
-            '<ul class="f-list f-list-gap">' + d.groups.map((c) => groupRow(c, mixed)).join('') + '</ul>' +
+            (d.groups.length
+                ? '<ul class="f-list f-list-gap">' + d.groups.map((c) => groupRow(c, mixed)).join('') + '</ul>'
+                : '<p class="f-dept-empty">لسه مفيش مجموعات في القسم ده. ضيف أول مجموعة بـ«ضيف مجموعة هنا».</p>') +
             (canDo('sections') ? '<div class="f-stu-actions f-dept-actions">' + btn('ضيف مجموعة هنا', 'newGroupIn', { id: d.key }, 'quiet', true) + '</div>' : '') +
             '</div>');
         if (canDo('sections') && ui.editClassId && d.groups.some((c) => c.id === ui.editClassId)) blocks.push(classForm(true));
@@ -2863,7 +2871,7 @@ function classForm(editing) {
     const title = editing ? 'تعديل المجموعة' : (inDept ? 'ضيف مجموعة في ' + ui.clsDeptLabel : 'ضيف قسم جديد');
     const hint = editing
         ? 'غيّر السنة أو النوع أو الاسم أو الأيام، وانت حر تعدل وقت ما تحب.'
-        : (inDept ? 'المجموعة دي هتتضاف جوه ' + ui.clsDeptLabel + '.' : 'القسم بيتحدد بالسنة الدراسية ونوع الطالب، وأول مجموعة جواه بتعمل القسم.');
+        : (inDept ? 'المجموعة دي هتتضاف جوه ' + ui.clsDeptLabel + '.' : 'القسم بيتحدد بالسنة الدراسية ونوع الطالب. المجموعات بتتضاف بعد كده من كارت القسم.');
     const years = yearList();
     const types = typeList();
     const yearNow = ui.clsYear || years[0];
@@ -2876,7 +2884,7 @@ function classForm(editing) {
           '<span>نوع الطالب: <b>' + esc(typeNow) + '</b></span>' +
           '<span class="f-dept-fixed-note">جايين من القسم ده، ومش بيتغيروا هنا</span></div>'
         : '';
-    const extras = (!editing && !inDept && Array.isArray(ui.clsExtra)) ? ui.clsExtra : [];
+    const extras = (inDept && Array.isArray(ui.clsExtra)) ? ui.clsExtra : [];
     const extraRow = (g, i) => {
         const gd = Array.isArray(g && g.days) ? g.days : [];
         const chips = DAYS.map((d, di) =>
@@ -2894,7 +2902,7 @@ function classForm(editing) {
             '<input class="f-input" type="time" dir="ltr" data-model="clsExtraTime" data-i="' + i + '" value="' + esc((g && g.time) || '') + '"></label>' +
             '</div>';
     };
-    const extraBlock = (!editing && !inDept)
+    const extraBlock = (inDept)
         ? extras.map(extraRow).join('') +
           '<div class="f-stu-actions f-extra-add"><button type="button" data-act="addExtra" class="f-btn f-btn-quiet">+ ضيف مجموعة</button></div>'
         : '';
@@ -2914,7 +2922,7 @@ function classForm(editing) {
             ? '<div class="f-stu-actions f-early-add"><button type="button" data-act="submit" class="f-btn f-btn-primary f-btn-wide">+ ضيف قسم جديد</button></div>' +
               '<div class="f-form-after"><span>بعد إنشاء القسم: المجموعة والزيادات (اختياري)</span></div>'
             : '') +
-        '<fieldset class="f-fblock acc-1"><legend class="f-fblock-t">المجموعة</legend>' +
+        ((!editing && !inDept) ? '' : '<fieldset class="f-fblock acc-1"><legend class="f-fblock-t">المجموعة</legend>' +
         '<label class="f-field"><span class="f-field-label">اسم المجموعة</span>' +
         '<input class="f-input" data-model="clsName" value="' + esc(ui.clsName || '') + '" placeholder="مثال: مجموعة الخميس"></label>' +
         '<div class="f-field"><span class="f-field-label">أيام المجموعة</span>' +
@@ -2923,7 +2931,7 @@ function classForm(editing) {
         '<label class="f-field"><span class="f-field-label">ميعاد المجموعة</span>' +
         '<input class="f-input" type="time" dir="ltr" data-model="clsTime" value="' + esc(ui.clsTime || '') + '"></label>' +
         extraBlock +
-        '</fieldset>' +
+        '</fieldset>') +
         '<fieldset class="f-fblock acc-2"><legend class="f-fblock-t">زيادات (اختياري)</legend>' +
         '<label class="f-field"><span class="f-field-label">مكان الامتحان (اختياري)</span>' +
         '<input class="f-input" data-model="clsExam" value="' + esc(ui.clsExam || '') + '" placeholder="مثال: سنتر النور — الدور التاني"></label>' +
@@ -4572,7 +4580,7 @@ function viewStudent() {
     if (!student) {
         if (S.user.studentId || Api.mode !== 'demo') return card(empty('حسابك مش مربوط بطالب في المجموعة. كلّم المدرس.'));
         return card(sec('مين أنت؟', 'من قايمة مجموعتك') +
-            '<div class="f-chips" role="group" aria-label="اختيار القسم">' + S.classes.map((c) =>
+            '<div class="f-chips" role="group" aria-label="اختيار القسم">' + classList().map((c) =>
                 '<button type="button" class="f-chip' + (c.id === S.classId ? ' is-on' : '') + '" data-act="pickClass" data-id="' + esc(c.id) + '">' + esc(c.name) + '</button>').join('') + '</div>' +
             (rosterOf(S.classId).length ? '<div class="f-chips" role="group" aria-label="اختيار الطالب">' + rosterOf(S.classId).map((st) =>
                 '<button type="button" class="f-chip" data-act="pickMe" data-id="' + esc(st.id) + '">' + esc(st.name) + '</button>').join('') + '</div>'
@@ -5870,37 +5878,52 @@ function runSubmit(kind) {
     }
 
     if (kind === 'addClass') {
+        const inDept = !!ui.clsDept;
         const name = String(ui.clsName || '').trim();
-        if (!name) { S.err = 'اكتب اسم المجموعة.'; render(); return; }
+        if (inDept && !name) { S.err = 'اكتب اسم المجموعة.'; render(); return; }
         guard(async () => {
-            const code = randomCode();
-            const days = (Array.isArray(ui.clsDays) ? ui.clsDays : []).slice().sort((a, b) => a - b);
-            const rec = { id: Api.mode === 'firebase' ? code : uid('c'), name, subject: String(ui.clsSubject || '').trim() || TEACHER.subject, stage: String(ui.clsStage || '').trim() || 'ثانوي', code: code, roster: {} };
-            rec.year = yearList().indexOf(String(ui.clsYear || '')) >= 0 ? String(ui.clsYear) : yearList()[0];
-            rec.type = typeList().indexOf(String(ui.clsType || '')) >= 0 ? String(ui.clsType) : typeList()[0];
-            if (days.length) rec.days = days;
-            if (ui.clsTime) rec.time = String(ui.clsTime);
-            if (String(ui.clsExam || '').trim()) rec.examPlace = String(ui.clsExam).trim();
-            if (String(ui.clsWa || '').trim()) rec.waGroup = fixUrl(ui.clsWa);
-            if (String(ui.clsPay || '').trim()) rec.payUrl = fixUrl(ui.clsPay);
-            if (String(ui.clsTeacherPhone || '').trim()) rec.teacherPhone = String(ui.clsTeacherPhone).trim();
-            await Api.addClass(rec);
-            const moreGroups = (Array.isArray(ui.clsExtra) ? ui.clsExtra : []).filter((g) => String((g && g.name) || '').trim());
-            for (const g of moreGroups) {
-                const gd = (Array.isArray(g.days) ? g.days : []).slice().sort((a, b) => a - b);
-                const code2 = randomCode();
-                const r2 = Object.assign({}, rec);
-                r2.id = Api.mode === 'firebase' ? code2 : uid('c');
-                r2.code = code2;
-                r2.name = String(g.name).trim();
-                r2.roster = {};
-                delete r2.days;
-                if (gd.length) r2.days = gd;
-                delete r2.time;
-                if (String(g.time || '').trim()) r2.time = String(g.time);
-                await Api.addClass(r2);
+            const sec = {
+                subject: String(ui.clsSubject || '').trim() || TEACHER.subject,
+                stage: String(ui.clsStage || '').trim() || 'ثانوي',
+                year: yearList().indexOf(String(ui.clsYear || '')) >= 0 ? String(ui.clsYear) : yearList()[0],
+                type: typeList().indexOf(String(ui.clsType || '')) >= 0 ? String(ui.clsType) : typeList()[0]
+            };
+            if (String(ui.clsExam || '').trim()) sec.examPlace = String(ui.clsExam).trim();
+            if (String(ui.clsWa || '').trim()) sec.waGroup = fixUrl(ui.clsWa);
+            if (String(ui.clsPay || '').trim()) sec.payUrl = fixUrl(ui.clsPay);
+            if (String(ui.clsTeacherPhone || '').trim()) sec.teacherPhone = String(ui.clsTeacherPhone).trim();
+            if (!inDept) {
+                /* قسم لوحده: بيتسجل فاضي من غير مجموعات، والمجموعات بتتضاف بعدين من كارت القسم */
+                const emptyCode = randomCode();
+                const rec = Object.assign({ id: Api.mode === 'firebase' ? emptyCode : uid('c'), placeholder: true, name: '', code: emptyCode, roster: {} }, sec);
+                await Api.addClass(rec);
+            } else {
+                const days = (Array.isArray(ui.clsDays) ? ui.clsDays : []).slice().sort((a, b) => a - b);
+                const ph = S.classes.find((c) => isPh(c) && deptKeyOf(c) === (sec.year + '|' + sec.type));
+                let firstId = '';
+                if (ph) {
+                    /* القسم كان فاضي: أول مجموعة بتاخد مكانه بدل ما يتعمل قسم تاني */
+                    await Api.updateClass(ph.id, Object.assign({ placeholder: false, name: name, days: days, time: String(ui.clsTime || '') }, sec));
+                    firstId = ph.id;
+                } else {
+                    const code = randomCode();
+                    const rec = Object.assign({ id: Api.mode === 'firebase' ? code : uid('c'), name: name, code: code, roster: {} }, sec);
+                    if (days.length) rec.days = days;
+                    if (ui.clsTime) rec.time = String(ui.clsTime);
+                    await Api.addClass(rec);
+                    firstId = rec.id;
+                }
+                const moreGroups = (Array.isArray(ui.clsExtra) ? ui.clsExtra : []).filter((g) => String((g && g.name) || '').trim());
+                for (const g of moreGroups) {
+                    const gd = (Array.isArray(g.days) ? g.days : []).slice().sort((a, b) => a - b);
+                    const code2 = randomCode();
+                    const r2 = Object.assign({ id: Api.mode === 'firebase' ? code2 : uid('c'), name: String(g.name).trim(), code: code2, roster: {} }, sec);
+                    if (gd.length) r2.days = gd;
+                    if (String(g.time || '').trim()) r2.time = String(g.time);
+                    await Api.addClass(r2);
+                }
+                S.classId = firstId;
             }
-            S.classId = rec.id;
             ui.clsName = ''; ui.clsSubject = ''; ui.clsStage = ''; ui.clsDays = []; ui.clsTime = '';
             ui.clsAlt = ''; ui.clsExam = ''; ui.clsWa = ''; ui.clsPay = ''; ui.clsTeacherPhone = '';
             ui.clsExtra = [];
