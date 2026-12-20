@@ -2876,6 +2876,28 @@ function classForm(editing) {
           '<span>نوع الطالب: <b>' + esc(typeNow) + '</b></span>' +
           '<span class="f-dept-fixed-note">جايين من القسم ده، ومش بيتغيروا هنا</span></div>'
         : '';
+    const extras = (!editing && !inDept && Array.isArray(ui.clsExtra)) ? ui.clsExtra : [];
+    const extraRow = (g, i) => {
+        const gd = Array.isArray(g && g.days) ? g.days : [];
+        const chips = DAYS.map((d, di) =>
+            '<button type="button" class="f-chip' + (gd.indexOf(di) >= 0 ? ' is-on' : '') + '" data-act="toggleExtraDay" data-i="' + i + '" data-day="' + di + '">' + d + '</button>'
+        ).join('');
+        return '<div class="f-extra">' +
+            '<div class="f-extra-head"><span class="f-extra-t">مجموعة إضافية ' + (i + 1) + '</span>' +
+            btn('امسحها', 'dropExtra', { i: i }, 'quiet', true) + '</div>' +
+            '<label class="f-field"><span class="f-field-label">اسم المجموعة</span>' +
+            '<input class="f-input" data-model="clsExtraName" data-i="' + i + '" value="' + esc((g && g.name) || '') + '" placeholder="مثال: مجموعة السبت"></label>' +
+            '<div class="f-field"><span class="f-field-label">أيام المجموعة</span>' +
+            '<div class="f-chips" role="group" aria-label="أيام المجموعة">' + chips + '</div>' +
+            '<span class="f-hint">ينفع أكتر من يوم.</span></div>' +
+            '<label class="f-field"><span class="f-field-label">ميعاد المجموعة</span>' +
+            '<input class="f-input" type="time" dir="ltr" data-model="clsExtraTime" data-i="' + i + '" value="' + esc((g && g.time) || '') + '"></label>' +
+            '</div>';
+    };
+    const extraBlock = (!editing && !inDept)
+        ? extras.map(extraRow).join('') +
+          '<div class="f-stu-actions f-extra-add"><button type="button" data-act="addExtra" class="f-btn f-btn-quiet">+ ضيف مجموعة</button></div>'
+        : '';
     const dayButtons = DAYS.map((d, i) =>
         '<button type="button" class="f-chip' + (days.indexOf(i) >= 0 ? ' is-on' : '') + '" data-act="toggleDay" data-day="' + i + '">' + d + '</button>'
     ).join('');
@@ -2896,6 +2918,7 @@ function classForm(editing) {
         '<span class="f-hint">دوس على اليوم أو الأيام اللي المجموعة بتجتمع فيها. ينفع أكتر من يوم.</span></div>' +
         '<label class="f-field"><span class="f-field-label">ميعاد المجموعة</span>' +
         '<input class="f-input" type="time" dir="ltr" data-model="clsTime" value="' + esc(ui.clsTime || '') + '"></label>' +
+        extraBlock +
         '</fieldset>' +
         '<fieldset class="f-fblock acc-2"><legend class="f-fblock-t">زيادات (اختياري)</legend>' +
         '<label class="f-field"><span class="f-field-label">مكان الامتحان (اختياري)</span>' +
@@ -5107,6 +5130,27 @@ document.addEventListener('click', (ev) => {
         });
         return;
     }
+    if (act === 'addExtra') {
+        ui.clsExtra = Array.isArray(ui.clsExtra) ? ui.clsExtra.slice() : [];
+        ui.clsExtra.push({ name: '', days: [], time: '' });
+        render(); return;
+    }
+    if (act === 'dropExtra') {
+        const i = Number(el.getAttribute('data-i'));
+        ui.clsExtra = (Array.isArray(ui.clsExtra) ? ui.clsExtra : []).filter((g, k) => k !== i);
+        render(); return;
+    }
+    if (act === 'toggleExtraDay') {
+        const i = Number(el.getAttribute('data-i'));
+        const d = Number(el.getAttribute('data-day'));
+        const arr = (Array.isArray(ui.clsExtra) ? ui.clsExtra : []).slice();
+        const g = Object.assign({ name: '', days: [], time: '' }, arr[i] || {});
+        const cur = Array.isArray(g.days) ? g.days.slice() : [];
+        const at = cur.indexOf(d);
+        if (at >= 0) cur.splice(at, 1); else cur.push(d);
+        g.days = cur.sort((a, b) => a - b);
+        arr[i] = g; ui.clsExtra = arr; render(); return;
+    }
     if (act === 'toggleDay') {
         const d = Number(el.getAttribute('data-day'));
         const cur = Array.isArray(ui.clsDays) ? ui.clsDays.slice() : [];
@@ -5710,6 +5754,13 @@ document.addEventListener('input', (ev) => {
     const el = ev.target.closest('[data-model]');
     if (!el) return;
     const model = el.getAttribute('data-model');
+    if (model === 'clsExtraName' || model === 'clsExtraTime') {
+        const i = Number(el.getAttribute('data-i'));
+        const arr = (Array.isArray(S.ui.clsExtra) ? S.ui.clsExtra : []).slice();
+        const g = Object.assign({ name: '', days: [], time: '' }, arr[i] || {});
+        if (model === 'clsExtraName') g.name = el.value; else g.time = el.value;
+        arr[i] = g; S.ui.clsExtra = arr; return;
+    }
     if (model === 'tplVal') {
         S.ui.tplVals = S.ui.tplVals || {};
         S.ui.tplVals[el.getAttribute('data-slot') || ''] = el.value;
@@ -5828,9 +5879,25 @@ function runSubmit(kind) {
             if (String(ui.clsPay || '').trim()) rec.payUrl = fixUrl(ui.clsPay);
             if (String(ui.clsTeacherPhone || '').trim()) rec.teacherPhone = String(ui.clsTeacherPhone).trim();
             await Api.addClass(rec);
+            const moreGroups = (Array.isArray(ui.clsExtra) ? ui.clsExtra : []).filter((g) => String((g && g.name) || '').trim());
+            for (const g of moreGroups) {
+                const gd = (Array.isArray(g.days) ? g.days : []).slice().sort((a, b) => a - b);
+                const code2 = randomCode();
+                const r2 = Object.assign({}, rec);
+                r2.id = Api.mode === 'firebase' ? code2 : uid('c');
+                r2.code = code2;
+                r2.name = String(g.name).trim();
+                r2.roster = {};
+                delete r2.days;
+                if (gd.length) r2.days = gd;
+                delete r2.time;
+                if (String(g.time || '').trim()) r2.time = String(g.time);
+                await Api.addClass(r2);
+            }
             S.classId = rec.id;
             ui.clsName = ''; ui.clsSubject = ''; ui.clsStage = ''; ui.clsDays = []; ui.clsTime = '';
             ui.clsAlt = ''; ui.clsExam = ''; ui.clsWa = ''; ui.clsPay = ''; ui.clsTeacherPhone = '';
+            ui.clsExtra = [];
             ui.clsDept = ''; ui.clsDeptLabel = '';
             await refresh();
         });
