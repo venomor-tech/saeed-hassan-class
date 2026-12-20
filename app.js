@@ -2046,7 +2046,7 @@ function viewHome() {
         const hasNote = !!String(st.note || '').trim();
         const hwv = hwOf(st, today);
         const noteBtn = '<button type="button" class="f-seg-btn is-note' + (hasNote ? ' has-note' : '') + '" data-act="' + (hasNote ? 'noteShow' : 'noteEdit') + '" data-id="' + esc(st.id) + '">ملاحظة</button>';
-        return '<li class="f-home-row' + (m ? '' : ' is-unmarked') + '">' +
+        return '<li class="f-home-row' + (m ? ' is-marked' : '') + '">' +
             '<div class="f-home-name"><span class="f-row-name"><bdi>' + esc(st.name) + '</bdi></span>' +
             (state ? '<span class="f-row-state is-' + esc(m || prev) + '">' + esc(state) + '</span>' : '') + '</div>' +
             '<div class="f-home-acts">' +
@@ -5416,7 +5416,7 @@ function injectStyles() {
         '.f-home-list{display:block}',
         '.f-home-row{display:flex;align-items:center;justify-content:flex-start;gap:8px 10px;flex-wrap:wrap;padding:12px 10px;margin:0 -10px;border-bottom:1px solid var(--f-line)}',
         '.f-home-row:last-child{border-bottom:0}',
-        '.f-home-row:nth-child(even){background:rgba(15,107,99,.05);border-radius:10px}',
+        '.f-home-row:nth-child(even){background:transparent;border-radius:10px}',
         '.f-home-name{min-width:120px;flex:0 1 auto;max-width:52%}',
         '.f-home-last{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:var(--f-amber-soft);border:1px solid #f2dcaa;color:var(--f-amber);border-radius:12px;padding:8px 12px;margin:0 0 10px;font-size:12.5px;font-weight:600}',
         '.f-home-last .f-btn{min-height:32px;padding:6px 10px;font-size:12.5px}',
@@ -5694,11 +5694,11 @@ function injectStyles() {
         '@media(max-width:560px){.f-home-counts{grid-template-columns:repeat(2,1fr)}}',
         '.f-tally-btn{font:inherit;font-size:12px;font-weight:700;border:0;background:none;padding:3px 8px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:32px}',
         '.f-tally-btn.is-on{background:#EEF1F4;box-shadow:inset 0 0 0 1px #dfe4ec}',
-        /* الطالب اللي لسه متسجلش: لون تحذير على الصف نفسه، مش حالة خامسة */
-        '.f-home-row.is-unmarked,.f-home-row.is-unmarked:nth-child(even){background:#F8F5FE;border-inline-start:4px solid #7A4FBF;border-radius:10px;padding-inline-start:8px}',
-        '.f-home-row.is-unmarked .f-row-name{font-weight:800}',
-        '.f-home-row.is-unmarked .f-row-name::before{content:\'\';display:inline-block;width:8px;height:8px;border-radius:50%;background:#7A4FBF;margin-inline-end:6px;vertical-align:middle}',
-        '@media(min-width:900px){.f-home-row.is-unmarked,.f-home-row.is-unmarked:nth-child(even){background:#F8F5FE;border-radius:10px;padding-inline-start:10px}}',
+        /* الطالب اللي اتسجل النهاردة هو اللي بياخد اللون؛ اللي لسه متسجلش بيفضل أبيض */
+        '.f-home-row.is-marked,.f-home-row.is-marked:nth-child(even){background:#F8F5FE;border-inline-start:4px solid #7A4FBF;border-radius:10px;padding-inline-start:8px}',
+        '.f-home-row.is-marked .f-row-name{font-weight:800}',
+        '.f-home-row.is-marked .f-row-name::before{content:\'\';display:inline-block;width:8px;height:8px;border-radius:50%;background:#7A4FBF;margin-inline-end:6px;vertical-align:middle}',
+        '@media(min-width:900px){.f-home-row.is-marked,.f-home-row.is-marked:nth-child(even){background:#F8F5FE;border-radius:10px;padding-inline-start:10px}}',
         '.f-exc-add{margin:10px 0 0;padding:10px 0 0;border-top:1px dashed #E3E6EA}',
         '.f-exc-add .f-chips{margin:0 0 8px}'
     ].join('');
