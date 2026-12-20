@@ -405,6 +405,8 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
       window.__swReg = reg;
+      /* فحص نسخة جديدة مرة واحدة كل فتحة، عشان أول تحديث بعد أي رفع يوصل على طول */
+      try { reg.update(); } catch (e) {}
       document.addEventListener('visibilitychange', function () {
         if (document.visibilityState === 'visible') { try { reg.update(); } catch (e) {} }
       });
