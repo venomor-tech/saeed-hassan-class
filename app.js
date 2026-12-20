@@ -132,7 +132,9 @@ function newEntryCode() {
     for (let i = 0; i < 8; i++) out += ENTRY_ALPHABET.charAt(Math.floor(Math.random() * ENTRY_ALPHABET.length));
     return out;
 }
-function entryEmail(code) { return String(code).toUpperCase() + '@student.fasly.app'; }
+function entryEmail(code) { return String(code).toUpperCase() + '@code.fasly.app'; }
+/* الطالب بيدخل بالكود بس: كلمة السر بتتولد من الكود نفسه، ومحدش بيكتبها */
+function entryPassword(code) { return 'fsk-' + String(code).toUpperCase() + '-taqimi'; }
 function cleanEntryCode(raw) { return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12); }
 
 function studentEmail(classId, studentId) {
@@ -658,28 +660,41 @@ const FirebaseApi = {
         return { classId: d.classId, studentId: d.studentId, name: d.name || '' };
     },
 
-    async signInStudentCode(code, password) {
-        const hit = await this.studentByCode(code);
-        if (!hit) throw new Error('الكود مش موجود. خد الكود من المدرس.');
-        const cred = await this.auth.signInWithEmailAndPassword(entryEmail(cleanEntryCode(code)), password);
-        return { uid: cred.user.uid, role: 'student', classId: hit.classId, studentId: hit.studentId };
-    },
-
-    async registerStudentCode(code, password) {
+    async signInStudentCode(code) {
         const c = cleanEntryCode(code);
         const hit = await this.studentByCode(c);
         if (!hit) throw new Error('الكود مش موجود. خد الكود من المدرس.');
-        const cred = await this.auth.createUserWithEmailAndPassword(entryEmail(c), password);
-        await this.db.collection('users').doc(cred.user.uid).set({
-            role: 'student', classId: hit.classId, studentId: hit.studentId, code: c
-        });
-        return { uid: cred.user.uid, role: 'student', classId: hit.classId, studentId: hit.studentId };
+        const email = entryEmail(c);
+        const pw = entryPassword(c);
+        const out = (uid) => ({ uid: uid, role: 'student', classId: hit.classId, studentId: hit.studentId });
+        try {
+            const cred = await this.auth.signInWithEmailAndPassword(email, pw);
+            return out(cred.user.uid);
+        } catch (e) {
+            const code2 = (e && e.code) || '';
+            if (code2 === 'auth/network-request-failed') throw e;
+            if (code2 === 'auth/user-not-found' || code2 === 'auth/invalid-credential' || code2 === 'auth/invalid-login-credentials' || code2 === 'auth/wrong-password') {
+                try {
+                    const cred = await this.auth.createUserWithEmailAndPassword(email, pw);
+                    await this.db.collection('users').doc(cred.user.uid).set({ role: 'student', classId: hit.classId, studentId: hit.studentId, code: c });
+                    return out(cred.user.uid);
+                } catch (e2) {
+                    if (e2 && e2.code === 'auth/email-already-in-use') throw new Error('الكود ده مش راضي يفتح. اطلب من المدرس كود جديد.');
+                    throw e2;
+                }
+            }
+            throw e;
+        }
     },
+
+    async registerStudentCode(code) { return this.signInStudentCode(code); },
 
     /* المدرس بيعمل كود الطالب وقت الإضافة، وده بيضمن وجوده للطلبة القدام */
     /* الكود بيتخزن في contact/{studentId} — مش في مستند القسم،
        عشان الطالب ما يقدرش يقرا كود زميله ويدخل مكانه */
     async ensureEntryCode(classId, studentId, name) {
+        const mine = S.students.find((x) => x.id === studentId);
+        if (mine && mine.entry) return mine.entry;
         const co = await this.col(classId, 'contact').doc(studentId).get();
         const have = co.exists ? (co.data().code || '') : '';
         if (have) {
@@ -692,8 +707,15 @@ const FirebaseApi = {
             legacy = doc.exists ? ((doc.data().entry || {})[studentId] || '') : '';
         } catch (e) { legacy = ''; }
         const code = legacy || newEntryCode();
-        await this.col(classId, 'contact').doc(studentId).set({ code: code }, { merge: true });
-        await this.db.collection('codes').doc(code).set({ classId: classId, studentId: studentId, name: name || '' });
+        /* الكود يتكتب مرة واحدة: لو الكتابة فشلت منرميش كود مش محفوظ،
+           عشان مايتغيرش كل رندر ويبقى للطالب كودين */
+        try {
+            await this.col(classId, 'contact').doc(studentId).set({ code: code }, { merge: true });
+        } catch (e) {
+            throw new Error('مش قادر أحفظ الكود. جرّب تاني.');
+        }
+        try { await this.db.collection('codes').doc(code).set({ classId: classId, studentId: studentId, name: name || '' }); } catch (e) { /* staff only */ }
+        if (mine) mine.entry = code;
         return code;
     },
     async rotateEntryCode(classId, studentId, name) {
@@ -851,25 +873,23 @@ const FirebaseApi = {
         const code = entry[id];
         let contactCode = '';
         try { const c = await this.col(classId, 'contact').doc(id).get(); contactCode = c.exists ? (c.data().code || '') : ''; } catch (e) { contactCode = ''; }
-        delete entry[id];
-        delete roster[id];
         const banned = data.banned || {};
         const del = firebase.firestore.FieldValue.delete();
-        const patch = { roster: roster, entry: entry };
+        /* مهم: الكتابة بـ merge بتعمل دمج للخرايط، فحذف المفتاح من الأوبجكت المحلي
+           مش بيمسحه من الدوكيومنت. لازم FieldValue.delete() للمفتاح نفسه. */
+        const patch = { roster: { [id]: del }, entry: { [id]: del } };
         if (banned[id] !== undefined) { patch.banned = { [id]: del }; }
         await this.db.collection('classes').doc(classId).set(patch, { merge: true });
         if (code) { try { await this.db.collection('codes').doc(code).delete(); } catch (e) { /* gone */ } }
         if (contactCode && contactCode !== code) { try { await this.db.collection('codes').doc(contactCode).delete(); } catch (e) { /* gone */ } }
         const parentRec = (data.parents || {})[id];
         if (parentRec) {
-            const parents = Object.assign({}, data.parents || {});
-            delete parents[id];
             const archive = Object.assign({}, data.parentArchive || {});
             if (parentRec.email) archive[emailKey(parentRec.email)] = { uid: parentRec.uid || '', email: parentRec.email };
-            try { await this.db.collection('classes').doc(classId).set({ parents: parents, parentArchive: archive }, { merge: true }); } catch (e) { /* keep */ }
+            try { await this.db.collection('classes').doc(classId).set({ parents: { [id]: del }, parentArchive: archive }, { merge: true }); } catch (e) { /* keep */ }
             if (parentRec.uid) { try { await this.db.collection('users').doc(parentRec.uid).set({ role: 'parent', revoked: true }, { merge: true }); } catch (e) { /* keep */ } }
         }
-        for (const sub of ['grades', 'attendance', 'skills', 'notes', 'contact', 'parents']) {
+        for (const sub of ['grades', 'attendance', 'skills', 'notes', 'contact', 'parents', 'homework', 'access']) {
             try { await this.col(classId, sub).doc(id).delete(); } catch (e) { /* nothing there */ }
         }
     },
@@ -1394,6 +1414,26 @@ function canSee(st, key) {
 }
 
 /* ============================== 8. HELPERS ============================= */
+/* نسخ + تأكيد: copyText كانت بتتنادى ومش موجودة، فزرار «انسخ النص» كان بيموت */
+function copyText(text) {
+    const ta = document.createElement('textarea');
+    ta.value = String(text == null ? '' : text);
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let done = false;
+    try { done = document.execCommand('copy'); } catch (e) { done = false; }
+    document.body.removeChild(ta);
+    return done;
+}
+function copyToast(word) {
+    S.ui = S.ui || {};
+    S.ui.toast = word || 'اتنسخ ✓';
+    render();
+    clearTimeout(copyToast._t);
+    copyToast._t = setTimeout(function () {
+        if (S.ui && S.ui.toast) { S.ui.toast = ''; render(); }
+    }, 2000);
+}
 const card = (inner, cls) => '<div class="f-card' + (cls ? ' ' + cls : '') + '">' + inner + '</div>';
 const sec = (title, hint) => '<div class="f-sec"><h2 class="f-sec-title">' + esc(title) + '</h2>' + (hint ? '<span class="f-sec-hint">' + esc(hint) + '</span>' : '') + '</div>';
 const empty = (t) => '<p class="f-empty">' + esc(t) + '</p>';
@@ -1607,6 +1647,7 @@ function shell() {
     }
     const isStudent = S.user.role === 'student';
     return '<div class="f-app">' + topbar(isStudent) + (isStudent ? '' : sectionBar()) + tabs(isStudent) +
+        (S.ui && S.ui.toast ? '<div class="f-toast" role="status">' + esc(S.ui.toast) + '</div>' : '') +
         '<main class="f-main">' + errBar() + undoBar() + (S.ui && S.ui.exportMsg ? '<div class="f-okbar">' + esc(S.ui.exportMsg) + '</div>' : '') + view() + '</main>' + footer() + printFoot() + moreSheet() + waSheet() + '</div>';
 }
 
@@ -1981,7 +2022,7 @@ function gate() {
         door('parent', 'ولي الأمر', 'متابعة ابنك وتقاريره', iconParent()) +
         '</div>' +
         (S.door ? gateForm(fb) : '<p class="f-gate-hint">اختار باب الأول.</p>') +
-        '<p class="f-gate-foot">كل باب له حساب وكلمة سر.</p>' +
+        '<p class="f-gate-foot">المدرس والمساعد بإيميل وكلمة سر، والطالب بكوده.</p>' +
         '</div>';
 }
 
@@ -2004,12 +2045,10 @@ function gateForm(fb) {
             (S.err ? '<p class="f-gate-err">' + esc(S.err) + '</p>' : '') +
             '</form>';
     }
-    const inner = fb && studentDoor
+    const inner = studentDoor
         ? '<label class="f-field"><span class="f-field-label">كودك</span>' +
           '<input class="f-input f-input-code" dir="ltr" autocapitalize="characters" autocomplete="username" data-model="code" value="' + esc(S.ui.code || '') + '" placeholder="ABCD2345"></label>' +
-          '<label class="f-field"><span class="f-field-label">كلمة السر</span>' +
-          '<input class="f-input" dir="ltr" type="password" autocomplete="current-password" data-model="password" value="' + esc(S.ui.password || '') + '"></label>' +
-          '<p class="f-hint">الكود بياخده من المدرس. أول مرة بتكتب كلمة سر من عندك، وبعد كده بتدخل بنفس الكود وكلمة السر.</p>'
+          '<p class="f-hint">اكتب الكود اللي خدته من المدرس. الكود لوحده يكفي، مفيش كلمة سر.</p>'
         : fb
         ? '<label class="f-field"><span class="f-field-label">الإيميل</span>' +
           '<input class="f-input" dir="ltr" type="email" autocomplete="username" data-model="email" value="' + esc(S.ui.email || '') + '" placeholder="name@example.com"></label>' +
@@ -2846,6 +2885,48 @@ function studentCardPanel(st, cls) {
         ? btn('رجّعه', 'toggleBan', { id: st.id }, 'primary', true)
         : btn('وقف', 'openBan', { id: st.id }, 'quiet', true));
 
+    const su = S.ui;
+    const codePanel = su.codeStudent === st.id
+        ? card(sec('كود دخول ' + st.name, 'الكود ده للطالب، ومش بيتشارك مع حد تاني') +
+            '<div class="f-codebox" dir="ltr">' + esc(su.codeShown || st.entry || '—') + '</div>' +
+            '<div class="f-stu-actions">' +
+            btn('انسخ الكود', 'copyCode', { id: st.id }, 'primary') +
+            (su.confirmRotate === st.id
+                ? btn('أكيد، كود جديد', 'rotateCode', { id: st.id }, 'danger') + btn('رجوع', 'cancelConfirm', null, 'quiet')
+                : btn('كود جديد', 'askRotate', { id: st.id }, 'quiet')) +
+            btn('إغلاق', 'closeCode', null, 'quiet') + '</div>' +
+            '<p class="f-hint">ابعت الكود للطالب على واتساب. بيدخل من باب «طالب» ويكتب الكود وبس — مفيش كلمة سر. من غير الكود محدش يقدر يدخل.</p>',
+            'f-codecard')
+        : '';
+    const editPanel = su.editStudentId === st.id
+        ? '<form class="f-form f-form-top" data-submit="saveStudent">' +
+          '<p class="f-hint">تعديل بيانات ' + esc(st.name) + '</p>' +
+          '<label class="f-field"><span class="f-field-label">اسم الطالب</span>' +
+          '<input class="f-input" data-model="stuName" value="' + esc(su.stuName || '') + '"></label>' +
+          '<label class="f-field"><span class="f-field-label">تليفون الطالب</span>' +
+          '<input class="f-input" dir="ltr" inputmode="tel" data-model="stuSPhone" value="' + esc(su.stuSPhone || '') + '" placeholder="01012345678"></label>' +
+          '<label class="f-field"><span class="f-field-label">تليفون ولي الأمر</span>' +
+          '<input class="f-input" dir="ltr" inputmode="tel" data-model="stuPhone" value="' + esc(su.stuPhone || '') + '" placeholder="01012345678"></label>' +
+          '<p class="f-hint">نوع الطالب من القسم: ' + esc(deptLabel(cls)) + '.</p>' +
+          '<div class="f-field"><span class="f-field-label">الاشتراك</span>' +
+          '<div class="f-chips" role="group" aria-label="الاشتراك">' +
+          '<button type="button" class="f-chip' + (su.stuPaid ? ' is-on' : '') + '" data-act="togglePaid" data-on="1">دفع</button>' +
+          '<button type="button" class="f-chip' + (!su.stuPaid ? ' is-on' : '') + '" data-act="togglePaid" data-on="0">لسه</button>' +
+          '</div></div>' +
+          '<div class="f-stu-actions">' +
+          '<button type="button" data-act="submit" class="f-btn f-btn-primary">حفظ التعديل</button>' +
+          btn('إلغاء', 'cancelEditStudent', null, 'quiet') + '</div></form>'
+        : '';
+    const banPanel = su.banStudent === st.id
+        ? card(sec('إيقاف ' + st.name, 'تقدر ترجّعه في أي وقت') +
+            '<p class="f-hint">حدد لحد امتى يقف، وهو بيدخل لوحده بعدها. أو وقفه دايماً لحد ما ترجّعه.</p>' +
+            '<label class="f-field"><span class="f-field-label">موقوف لحد</span>' +
+            '<input class="f-input" dir="ltr" type="datetime-local" data-model="banUntil" value="' + esc(su.banUntil || '') + '"></label>' +
+            '<div class="f-stu-actions">' +
+            btn('وقف لحد التاريخ ده', 'applyBan', { id: st.id }, 'primary') +
+            btn('وقف دايماً', 'applyBanForever', { id: st.id }, 'danger') +
+            btn('إلغاء', 'closeBan', null, 'quiet') + '</div>', 'f-codecard')
+        : '';
     return card('<div class="f-card-head"><div><strong class="f-card-title"><bdi>' + esc(st.name) + '</bdi></strong>' +
             '<span class="f-card-sub">' + esc(deptLabel(cls)) + (st.type ? ' · ' + esc(st.type) : '') + '</span></div>' +
             btn('رجوع', 'closeStudent', null, 'quiet', true) + '</div>' +
@@ -2901,6 +2982,7 @@ function studentCardPanel(st, cls) {
             : '<div class="f-note-line"><p class="f-p">' + esc(String(st.note || '').trim() || 'مافيش ملاحظة.') + '</p>' +
               (canEdit ? btn('تعديل الملاحظة', 'noteEdit', { id: st.id }, 'quiet', true) : '') + '</div>') +
         '</div>' +
+        codePanel + editPanel + banPanel +
         '<div class="f-sec"><h2 class="f-sec-title">أوامر</h2></div>' +
         '<div class="f-stu-actions">' +
         btn('تقريره لولي الأمر', 'openReport', { id: st.id }, 'primary', true) +
@@ -2908,7 +2990,7 @@ function studentCardPanel(st, cls) {
         banBtn + del +
         '</div>' +
         '<div class="f-share">' +
-        '<a class="f-btn f-btn-quiet f-btn-inline" href="' + esc(link) + '" target="_blank" rel="noreferrer">افتح تقريره</a>' +
+        '<a class="f-btn f-btn-open f-btn-inline" href="' + esc(link) + '" target="_blank" rel="noreferrer" data-act="openReportTab" data-href="' + esc(link) + '">افتح تقريره</a>' +
         '</div>', 'f-studentcard');
 }
 
@@ -2952,7 +3034,7 @@ function viewStudents() {
           '<label class="f-field"><span class="f-field-label">تليفون ولي الأمر</span>' +
           '<input class="f-input" dir="ltr" inputmode="tel" data-model="stuPhone" value="' + esc(ui.stuPhone || '') + '" placeholder="01012345678"></label>' +
           '<p class="f-hint">نوع الطالب من القسم: ' + esc(deptLabel(cls)) + '.</p>' +
-          '<p class="f-hint">انت بتضيف الاسم بس. التطبيق بيعمل للطالب كود دخول خاص، وتديهوله من زرار «كوده» في القايمة — وبيدخل بيه ويكتب كلمة سر من عنده.</p>' +
+          '<p class="f-hint">انت بتضيف الاسم بس. التطبيق بيعمل للطالب كود دخول خاص، وتديهوله من زرار «كوده» في القايمة — وبيدخل بالكود وبس.</p>' +
           '<div class="f-stu-actions">' +
           '<button type="button" data-act="submit" class="f-btn f-btn-primary">حفظ الطالب</button>' +
           btn('إلغاء', 'toggleAddStudent', null, 'quiet') + '</div></form>'
@@ -3011,7 +3093,7 @@ function viewStudents() {
                 ? btn('أكيد، كود جديد', 'rotateCode', { id: codeStudent.id }, 'danger') + btn('رجوع', 'cancelConfirm', null, 'quiet')
                 : btn('كود جديد', 'askRotate', { id: codeStudent.id }, 'quiet')) +
             btn('إغلاق', 'closeCode', null, 'quiet') + '</div>' +
-            '<p class="f-hint">ابعت الكود للطالب على واتساب. بيدخل من باب «طالب»، بيكتب الكود، وبيكتب كلمة سر من عنده أول مرة. من غير الكود محدش يقدر يدخل.</p>',
+            '<p class="f-hint">ابعت الكود للطالب على واتساب. بيدخل من باب «طالب» ويكتب الكود وبس — مفيش كلمة سر. من غير الكود محدش يقدر يدخل.</p>',
             'f-codecard')
         : '';
 
@@ -3556,7 +3638,7 @@ function viewReport() {
     const picker = '<div class="f-chips" role="group" aria-label="اختيار الطالب">' + roster.map((st) =>
         '<button type="button" class="f-chip f-chip-two' + (st.id === student.id ? ' is-on' : '') + '" data-act="pickReportStudent" data-id="' + esc(st.id) + '">' +
         '<bdi>' + esc(st.name) + '</bdi>' +
-        '<small>' + esc(st.phone ? normalizePhone(st.phone) : 'كود ' + String(st.entry || st.id).slice(-4)) + '</small></button>'
+        '<small>' + esc(st.phone ? normalizePhone(st.phone) : (st.entry ? 'كود ' + st.entry : 'بدون كود')) + '</small></button>'
     ).join('') + '</div>';
 
     return '<div class="f-print-head"><h1>' + esc(TEACHER.name) + '</h1>' +
@@ -3566,7 +3648,9 @@ function viewReport() {
             '<h2 class="f-sheet-name">' + esc(student.name) + '</h2>' +
             '<span class="f-sheet-sub">' + esc(cls.name) + ' · ' + esc(cls.subject) +
             (student.phone ? ' · ولي الأمر <bdi dir="ltr">' + esc(normalizePhone(student.phone)) + '</bdi>' : '') + '</span></div>' +
-            '<div class="f-sheet-badge" aria-label="' + (avg === null ? 'مفيش متوسط لسه' : 'متوسط الدرجات ' + avg + ' بالمئة') + '">' + (avg === null ? '—' : avg + '٪') + '</div></div>' +
+            '<div class="f-sheet-badge" aria-label="' + (avg === null ? 'مفيش درجات لسه' : 'متوسط الدرجات ' + avg + ' بالمئة') + '">' +
+            '<span class="f-sheet-badge-l">متوسط الدرجات</span>' +
+            '<strong>' + (avg === null ? 'مفيش درجات' : avg + '٪') + '</strong></div></div>' +
             '<div class="f-sheet-grid">' +
             '<div><span>الحضور</span><strong>' + att.rate + '٪</strong></div>' +
             '<div><span>أيام مسجّلة</span><strong>' + att.marked + '</strong></div>' +
@@ -4123,6 +4207,19 @@ document.addEventListener('click', (ev) => {
     const ui = S.ui;
     const cls = currentClass();
 
+    if (act === 'openReportTab') {
+        ev.preventDefault();
+        const url = el.getAttribute('data-href') || el.getAttribute('href') || '';
+        if (!url) return;
+        let solo = false;
+        try { solo = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true; } catch (e) { solo = false; }
+        if (solo) { location.href = url; return; }
+        let win = null;
+        try { win = window.open(url, '_blank'); } catch (e) { win = null; }
+        if (!win || win.closed || typeof win.closed === 'undefined') location.href = url;
+        return;
+    }
+
     if (act === 'submit') {
         const own = el.getAttribute && el.getAttribute('data-submit');
         const form = el.closest('[data-submit]');
@@ -4179,7 +4276,7 @@ document.addEventListener('click', (ev) => {
         copyText(String(S.ui.waText != null ? S.ui.waText : w.text));
         S.ui.acctMsg = 'النص اتنسخ.';
         S.ui.acctErr = false;
-        render();
+        copyToast('اتنسخ النص ✓');
         return;
     }
     if (act === 'waSend') {
@@ -4494,7 +4591,7 @@ document.addEventListener('click', (ev) => {
         document.body.appendChild(ta); ta.select();
         try { document.execCommand('copy'); } catch (e) { /* blocked */ }
         document.body.removeChild(ta);
-        ui.codeCopied = true; render(); return;
+        copyToast('اتنسخ الكود ✓'); return;
     }
     if (act === 'askRotate') { ui.confirmRotate = id; render(); return; }
     if (act === 'rotateCode') {
@@ -4925,7 +5022,7 @@ document.addEventListener('click', (ev) => {
         document.body.appendChild(ta); ta.select();
         try { document.execCommand('copy'); } catch (e) { /* blocked */ }
         document.body.removeChild(ta);
-        ui.copied = true; render(); return;
+        copyToast('اتنسخ التقرير ✓'); return;
     }
     if (act === 'genParentPass') { ui.pPass = genPassword(); render(); return; }
     if (act === 'askRemoveParent') { ui.confirmRemoveParent = id; render(); return; }
@@ -4984,7 +5081,7 @@ document.addEventListener('click', (ev) => {
         try { document.execCommand('copy'); } catch (e) { /* blocked */ }
         document.body.removeChild(ta);
         S.ui.nudgeMsg = 'اتنسخوا. الصقهم في رسالة واحدة وابعتهم.';
-        render();
+        copyToast('اتنسخوا ✓');
         return;
     }
     if (act === 'print') { try { window.print(); } catch (e) { /* blocked */ } return; }
@@ -5053,27 +5150,28 @@ function runSubmit(kind) {
     const cls = currentClass();
 
     if (kind === 'login') {
+        if (S.door === 'student') {
+            if (!cleanEntryCode(ui.code)) { S.err = 'اكتب كودك الأول.'; render(); return; }
+        } else if (Api.mode === 'firebase') {
+            if (!String(ui.email || '').trim()) { S.err = 'اكتب الإيميل الأول.'; render(); return; }
+            if (!String(ui.password || '')) { S.err = 'اكتب كلمة السر الأول.'; render(); return; }
+        } else if (!String(ui.code || '').trim()) {
+            S.err = 'اكتب الكود الأول.'; render(); return;
+        }
         guard(async () => {
             S.busy = true; render();
             let profile;
             if (Api.mode === 'firebase' && S.door === 'student') {
                 const entry = cleanEntryCode(ui.code);
                 if (entry.length < 6) throw new Error('اكتب الكود اللي خدته من المدرس.');
-                if (String(ui.password || '').length < 6) throw new Error('كلمة السر ٦ حروف على الأقل.');
-                try {
-                    profile = await Api.signInStudentCode(entry, ui.password);
-                } catch (e) {
-                    if (e && e.code === 'auth/network-request-failed') throw e;
-                    try {
-                        profile = await Api.registerStudentCode(entry, ui.password);
-                    } catch (e2) {
-                        if (e2 && e2.code === 'auth/email-already-in-use') throw new Error('كلمة السر غلط. جرّب تاني.');
-                        if (e2 && e2.code === 'auth/weak-password') throw new Error('كلمة السر قصيرة، ٦ حروف على الأقل.');
-                        throw e2;
-                    }
-                }
+                profile = await Api.signInStudentCode(entry);
             } else if (Api.mode === 'firebase') {
                 profile = await Api.signIn(S.door, ui.email, ui.password);
+            } else if (S.door === 'student') {
+                const entry = cleanEntryCode(ui.code);
+                if (entry.length < 6) throw new Error('اكتب الكود اللي خدته من المدرس.');
+                try { profile = await Api.signInStudentCode(entry); }
+                catch (e) { profile = await Api.signIn(S.door, ui.code); }
             } else {
                 profile = await Api.signIn(S.door, ui.code);
             }
@@ -5599,7 +5697,10 @@ function injectStyles() {
         '@media(max-width:640px){',
         'html,body{max-width:100%;overflow-x:hidden}',
         '.f-main{padding:12px 10px 22px}',
-        '.f-top{padding:10px 12px;flex-wrap:wrap;gap:6px}',
+        '.f-top{padding:10px 12px;flex-wrap:wrap;gap:6px;padding-top:calc(10px + env(safe-area-inset-top))}',
+        '.f-main{padding-bottom:calc(10px + env(safe-area-inset-bottom))}',
+        '.f-foot{padding-bottom:calc(8px + env(safe-area-inset-bottom))}',
+        '.f-gate{padding-top:calc(18px + env(safe-area-inset-top))}',
         '.f-top-name{font-size:15px}',
         '.f-top-label{font-size:12px}',
         '.f-tabs{display:flex;flex-wrap:wrap;overflow:visible;gap:3px 4px;padding:4px 2px 8px}',
@@ -5672,6 +5773,10 @@ function injectStyles() {
         '.f-card{box-shadow:0 1px 3px rgba(26,25,23,.06),0 8px 22px -16px rgba(26,25,23,.20)}',
         '.f-row{border-bottom-color:#efe8da}',
         '.f-btn-quiet{background:#F1F3F5;border-color:var(--f-line);color:var(--f-ink)}',
+        '.f-btn-open,.f-app a.f-btn-open{background:#E6F2F1;border-color:#9CC9C4;color:#0B5D56;font-weight:700}',
+        '.f-btn-open:hover:not(:disabled),.f-app a.f-btn-open:hover{background:#D6EAE7;border-color:#7FB8B2}',
+        '.f-studentcard .f-codecard{margin:0 0 12px;background:#FBFAF7;border:1px solid var(--f-line);box-shadow:none}',
+        '.f-studentcard .f-form-top{margin:0 0 12px;background:#FBFAF7;border:1px solid var(--f-line)}',
         '.f-seg-btn{border-color:#e6ddcc;background:#FFFFFF}',
         '.f-input,.f-field input,.f-field select{background:#FFFFFF}',
         '.f-app p.f-empty{font-size:13.5px;color:var(--f-ink3);background:#F6F7F8;border:1px dashed var(--f-line);border-radius:12px;padding:14px 16px;text-align:center;line-height:1.65;overflow-wrap:anywhere;max-height:none}',
@@ -5750,6 +5855,11 @@ function injectStyles() {
         '.f-att-name{flex:1 1 auto;background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--f-ink);text-align:right;cursor:pointer}',
         '.f-att-cta{display:block;width:100%;margin:0 0 8px}',
         '.f-tally-e{color:var(--f-ink2)}',
+        '.f-sheet-badge{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}',
+        '.f-sheet-badge-l{display:block;font-size:10.5px;font-weight:700;color:var(--f-ink3);line-height:1.3;white-space:nowrap}',
+        '.f-sheet-badge strong{font-size:22px;line-height:1.15;font-weight:800}',
+        /* تأكيد النسخ: شريحة صغيرة تظهر ثانيتين ومتزحلقش حاجة */
+        '.f-toast{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);background:rgba(27,31,35,.94);color:#fff;border-radius:10px;padding:7px 14px;font:inherit;font-size:12.5px;font-weight:700;z-index:80;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.22)}',
         '.f-more{margin-top:10px}',
         '.f-day-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0 0}',
         '.f-day-date{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--f-ink3)}',
@@ -5810,6 +5920,12 @@ function injectStyles() {
         '.f-home-count-more{font-size:10px}',
         '@media(max-width:560px){.f-home-counts{grid-template-columns:repeat(2,1fr)}}',
         '.f-tally-btn{font:inherit;font-size:12px;font-weight:700;border:0;background:none;padding:3px 8px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:32px}',
+        /* العدادات: الأربعة في سطر واحد نضيف على الموبايل، والمجموع فوقهم لوحده */
+        '@media(max-width:560px){.f-tally{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;align-items:center}'
+        + '.f-tally-m{grid-column:1/-1;margin:0 0 2px}'
+        + '.f-tally .f-tally-btn{justify-content:center;padding:4px 2px;font-size:11px;gap:2px;min-height:30px;white-space:nowrap}'
+        + '.f-tally .f-tally-btn bdi{font-size:11.5px}}',
+        '@media(max-width:340px){.f-tally .f-tally-btn{font-size:10px;padding:4px 1px}}',
         '.f-tally-btn.is-on{background:#EEF1F4;box-shadow:inset 0 0 0 1px #dfe4ec}',
         /* الطالب اللي اتسجل النهاردة هو اللي بياخد اللون؛ اللي لسه متسجلش بيفضل أبيض */
         '.f-home-row.is-marked,.f-home-row.is-marked:nth-child(even){background:#F8F5FE;border-inline-start:4px solid #7A4FBF;border-radius:10px;padding-inline-start:8px}',
@@ -5817,7 +5933,7 @@ function injectStyles() {
         '.f-home-row.is-marked .f-row-name::before{content:\'\';display:inline-block;width:8px;height:8px;border-radius:50%;background:#7A4FBF;margin-inline-end:6px;vertical-align:middle}',
         '@media(min-width:900px){.f-home-row.is-marked,.f-home-row.is-marked:nth-child(even){background:#F8F5FE;border-radius:10px;padding-inline-start:10px}}',
         /* مؤشر النت: صغير وتحت، مش بيغطي حاجة ومش نافذة */
-        '.f-net{display:none;position:fixed;top:3px;left:3px;right:auto;bottom:auto;align-items:center;gap:5px;background:rgba(27,31,35,.9);color:#fff;border-radius:7px;padding:1px 6px;font:inherit;font-size:10.5px;font-weight:700;line-height:1.45;box-shadow:0 1px 3px rgba(0,0,0,.16);z-index:60;pointer-events:none}',
+        '.f-net{display:none;position:fixed;top:calc(3px + env(safe-area-inset-top));left:calc(3px + env(safe-area-inset-left));right:auto;bottom:auto;align-items:center;gap:5px;background:rgba(27,31,35,.9);color:#fff;border-radius:7px;padding:1px 6px;font:inherit;font-size:10.5px;font-weight:700;line-height:1.45;box-shadow:0 1px 3px rgba(0,0,0,.16);z-index:60;pointer-events:none}',
         '.f-net.is-on{display:inline-flex}',
         '.f-net.is-ok{background:rgba(30,122,70,.92)}',
         '.f-net.is-sync{background:rgba(15,118,110,.92)}',
