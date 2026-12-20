@@ -2828,7 +2828,10 @@ function viewStudents() {
                 btn('تقريره', 'openReport', { id: st.id }, 'quiet', true) +
                 (canDo('students') ? btn('تعديل', 'editStudent', { id: st.id }, 'quiet', true) + banBtn : '') + del + '</span></li>';
         }).join('') + '</ul>'
-        : empty(q ? 'مافيش طالب بالاسم ده في أي قسم.' : 'مافيش طلاب في المجموعة دي. دوس «إضافة طالب» واكتب الاسم.');
+        : '';
+    /* أول ما يدخل ومفيش طلاب: التنبيه تحت العنوان على طول، والفورم تحته */
+    const emptyFirst = (!shown.length && !q) ? empty('مافيش طلاب في المجموعة دي. دوس «إضافة طالب» واكتب الاسم.') : '';
+    const emptySearch = (!shown.length && q) ? empty('مافيش طالب بالاسم ده في أي قسم.') : '';
 
     const codeStudent = ui.codeStudent ? roster.find((x) => x.id === ui.codeStudent) : null;
     const codePanel = codeStudent
@@ -2858,6 +2861,7 @@ function viewStudents() {
 
     return codePanel + banPanel + card(sec(kq ? 'نتيجة البحث' : 'طلاب ' + className(cls),
             kq ? shown.length + ' طالب' + (elsewhere ? ' · منهم ' + elsewhere + ' في أقسام تانية' : '') : studentsWord(roster.length)) +
+        emptyFirst +
         '<form class="f-search" data-submit="searchStudents">' +
         '<input class="f-input" data-model="q" value="' + esc(q) + '" placeholder="دوّر على طالب بالاسم في كل الأقسام">' +
         '<button type="button" data-act="submit" class="f-btn f-btn-quiet">دوّر</button>' +
@@ -2865,7 +2869,7 @@ function viewStudents() {
         '</form>' +
         typeBar +
         (canDo('students') ? '<button type="button" class="f-add-btn" data-act="toggleAddStudent">' + (open ? 'إلغاء الإضافة' : 'إضافة طالب') + '</button>' : '') +
-        editForm + form + list +
+        editForm + form + list + emptySearch +
         (ui.acctMsg ? '<p class="' + (ui.acctErr ? 'f-err' : 'f-ok') + '">' + esc(ui.acctMsg) + '</p>' : ''));
 }
 
@@ -5482,7 +5486,7 @@ function injectStyles() {
         '.f-btn-quiet{background:#F1F3F5;border-color:var(--f-line);color:var(--f-ink)}',
         '.f-seg-btn{border-color:#e6ddcc;background:#FFFFFF}',
         '.f-input,.f-field input,.f-field select{background:#FFFFFF}',
-        '.f-empty{font-size:13.5px;color:var(--f-ink3);background:#F6F7F8;border:1px dashed var(--f-line);border-radius:12px;padding:14px;text-align:center}',
+        '.f-app p.f-empty{font-size:13.5px;color:var(--f-ink3);background:#F6F7F8;border:1px dashed var(--f-line);border-radius:12px;padding:14px 16px;text-align:center;line-height:1.65;overflow-wrap:anywhere;max-height:none}',
         '.f-stu-actions{justify-content:flex-end}',
         '.f-note-toggle{border:0;background:none;padding:0;margin:3px 0 0;font:inherit;font-size:11.5px;font-weight:600;color:var(--f-blue);cursor:pointer;text-decoration:underline;text-underline-offset:3px}',
         '.f-note-toggle.is-empty{color:var(--f-ink3);text-decoration:none;font-weight:500}',
@@ -5601,7 +5605,8 @@ function injectStyles() {
         '.f-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}',
         '.f-actions .f-btn{flex:0 0 auto}',
         '.f-form-row > .f-btn,.f-form-row > .f-actions,.f-form-row > .f-field > .f-btn{flex:0 0 auto}',
-        '@media(min-width:900px){.f-home-row:nth-child(even){background:none;border-radius:0}.f-home-row{padding:12px 2px;margin:0}.f-home-name{flex:1 1 240px;max-width:100%}.f-log-cta{flex-direction:row}.f-log-cta .f-btn{width:auto}.f-home-head{justify-content:flex-start}}'
+        '@media(min-width:900px){.f-home-row:nth-child(even){background:none;border-radius:0}.f-home-row{padding:12px 2px;margin:0}.f-home-name{flex:1 1 240px;max-width:100%}.f-log-cta{flex-direction:row}.f-log-cta .f-btn{width:auto}.f-home-head{justify-content:flex-start}}',
+        '@media screen and (min-width:1100px){.f-app{max-width:1080px}.f-main{max-width:1080px}.f-studentcard{max-width:1000px}.f-parent{max-width:1000px}.f-card{padding:20px 24px}}'
     ].join('');
     document.head.appendChild(el);
 }
