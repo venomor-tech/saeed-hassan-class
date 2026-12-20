@@ -1224,10 +1224,10 @@ function syncPill() {
     const justSynced = Q_FLASH && (Date.now() - Q_FLASH) < 4400;
     let cls = 'f-net';
     let text = '';
-    if (off) { cls += ' is-on is-off'; text = n ? ('مفيش نت · ' + n + ' لسه ما اترفعوش') : 'مفيش نت · الشغل محفوظ على الجهاز'; }
-    else if (n) { cls += ' is-on is-sync'; text = 'بيرفع ' + n + '…'; }
-    else if (justSynced) { cls += ' is-on is-ok'; text = 'اترفع للسيرفر ✓'; }
-    if (SW_NEW) { cls += ' is-on is-new'; if (!text) text = 'فيه نسخة جديدة'; }
+    if (off) { cls += ' is-on is-off'; text = 'مفيش نت'; }
+    else if (n) { cls += ' is-on is-sync'; text = 'بيترفع'; }
+    else if (justSynced) { cls += ' is-on is-ok'; text = 'اترفع ✓'; }
+    if (SW_NEW) cls += ' is-on is-new';
     el.className = cls;
     el.innerHTML = (text ? '<span>' + esc(text) + '</span>' : '') +
         (SW_NEW ? '<button type="button" class="f-net-btn" data-net="reload">حدّث</button>' : '');
@@ -5817,13 +5817,13 @@ function injectStyles() {
         '.f-home-row.is-marked .f-row-name::before{content:\'\';display:inline-block;width:8px;height:8px;border-radius:50%;background:#7A4FBF;margin-inline-end:6px;vertical-align:middle}',
         '@media(min-width:900px){.f-home-row.is-marked,.f-home-row.is-marked:nth-child(even){background:#F8F5FE;border-radius:10px;padding-inline-start:10px}}',
         /* مؤشر النت: صغير وتحت، مش بيغطي حاجة ومش نافذة */
-        '.f-net{display:none;position:fixed;bottom:10px;inset-inline-start:10px;max-width:calc(100% - 20px);align-items:center;gap:8px;background:#1B1F23;color:#fff;border-radius:999px;padding:6px 13px;font:inherit;font-size:12.5px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.18);z-index:60}',
+        '.f-net{display:none;position:fixed;top:3px;left:3px;right:auto;bottom:auto;align-items:center;gap:5px;background:rgba(27,31,35,.9);color:#fff;border-radius:7px;padding:1px 6px;font:inherit;font-size:10.5px;font-weight:700;line-height:1.45;box-shadow:0 1px 3px rgba(0,0,0,.16);z-index:60;pointer-events:none}',
         '.f-net.is-on{display:inline-flex}',
-        '.f-net.is-ok{background:#1E7A46}',
-        '.f-net.is-sync{background:#0F766E}',
-        '.f-net.is-new{background:#0B5D56}',
-        '.f-net span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-        '.f-net-btn{font:inherit;font-size:12px;font-weight:800;background:#fff;color:#1B1F23;border:0;border-radius:999px;padding:4px 12px;min-height:30px;cursor:pointer}',
+        '.f-net.is-ok{background:rgba(30,122,70,.92)}',
+        '.f-net.is-sync{background:rgba(15,118,110,.92)}',
+        '.f-net.is-new{background:rgba(11,93,86,.94)}',
+        '.f-net span{white-space:nowrap}',
+        '.f-net-btn{font:inherit;font-size:10.5px;font-weight:800;background:#fff;color:#1B1F23;border:0;border-radius:5px;padding:0 5px;min-height:15px;line-height:15px;cursor:pointer;pointer-events:auto}',
         '.f-exc-add{margin:10px 0 0;padding:10px 0 0;border-top:1px dashed #E3E6EA}',
         '.f-exc-add .f-chips{margin:0 0 8px}'
     ].join('');
