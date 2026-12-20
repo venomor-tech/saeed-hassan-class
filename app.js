@@ -536,6 +536,14 @@ const DemoApi = {
         this.persist();
         return true;
     },
+    async updateAssistant(uid, patch) {
+        const list = this.store.assistants || [];
+        const a = list.find((x) => x.uid === uid);
+        if (a) Object.assign(a, patch);
+        this.persist();
+    },
+    async setAssistantPassword() { return true; },
+    async sendAssistantReset() { return true; },
     async removeAssistant(uid) {
         this.store.assistants = (this.store.assistants || []).filter((a) => a.uid !== uid);
         this.persist();
@@ -1063,6 +1071,25 @@ const FirebaseApi = {
     async removeAssistant(uid) {
         await this.db.collection('users').doc(uid).delete();
     },
+    /* تعديل مساعد موجود: الاسم والصلاحيات على طول، وكلمة السر لو المدرس عارف الحالية */
+    async updateAssistant(uid, patch) {
+        await this.db.collection('users').doc(uid).set(patch, { merge: true });
+    },
+    async setAssistantPassword(email, currentPass, newPass) {
+        const second = firebase.initializeApp(FIREBASE_CONFIG, 'assistant-pass-' + Date.now());
+        try {
+            const cred = await second.auth().signInWithEmailAndPassword(String(email).trim(), String(currentPass));
+            await cred.user.updatePassword(String(newPass));
+            await second.auth().signOut();
+            return true;
+        } finally {
+            try { await second.delete(); } catch (e) { /* already gone */ }
+        }
+    },
+    async sendAssistantReset(email) {
+        await firebase.auth().sendPasswordResetEmail(String(email).trim());
+        return true;
+    },
     async setScore(classId, studentId, grade) {
         await this.col(classId, 'grades').doc(studentId).set({ items: { [enc(grade.title)]: grade } }, { merge: true });
     },
@@ -1557,6 +1584,23 @@ function typeOf(c) {
     return t || typeList()[0];
 }
 function deptLabel(c) { return yearOf(c) + ' · ' + typeOf(c); }
+
+/* لون القسم: بيلف على ألوان الموقع بالترتيب، فقسمين مش بيتشابهوا */
+function accClass(i) { return 'acc-' + (((Number(i) || 0) % 4) + 4) % 4; }
+function accClass6(i) { return 'acc-' + (((Number(i) || 0) % 6) + 6) % 6; }
+function deptIndexIn(key) { const i = depts().findIndex((x) => x.key === key); return i < 0 ? 0 : i; }
+function deptSubject(d) { const c = d.groups && d.groups[0]; return (c && c.subject) || TEACHER.subject; }
+function deptDays(d) {
+    const set = [];
+    (d.groups || []).forEach((c) => classDays(c).forEach((n) => { if (set.indexOf(n) < 0) set.push(n); }));
+    set.sort((a, b) => a - b);
+    return set.length ? set.map((n) => DAYS[n]).join(' و') : '';
+}
+function deptAudience(d) {
+    const labels = (d.groups || []).map((c) => audienceLabel(c.audience, rosterOf(c.id)));
+    const uniq = labels.filter((v, i) => labels.indexOf(v) === i);
+    return uniq.length === 1 ? uniq[0] : 'مختلف';
+}
 function deptKeyOf(c) { return yearOf(c) + '|' + typeOf(c); }
 function deptOrder(d) {
     const y = yearList().indexOf(d.year);
@@ -1762,32 +1806,6 @@ function waSheet() {
 }
 
 /* نسخة من كل البيانات تنزل على جهازه */
-function exportBackup() {
-    const data = {
-        app: SITE.name, teacher: TEACHER.name, exportedAt: new Date().toISOString(),
-        classes: S.classes || [], students: S.students || [], materials: S.materials || []
-    };
-    const text = JSON.stringify(data, null, 2);
-    const name = 'نسخة-' + SITE.name + '-' + todayIso() + '.json';
-    try {
-        const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-        const url = (window.URL || URL).createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = name;
-        if (document.body && document.body.appendChild) document.body.appendChild(a);
-        if (a.click) a.click();
-        setTimeout(() => {
-            try { (window.URL || URL).revokeObjectURL(url); } catch (e) { /* already gone */ }
-            if (a.parentNode && a.parentNode.removeChild) a.parentNode.removeChild(a);
-        }, 2000);
-        S.ui.exportMsg = 'نزلت نسخة من بياناتك (' + (S.students || []).length + ' طالب).';
-    } catch (e) {
-        S.ui.exportMsg = 'المتصفح منع التنزيل. جرّب من متصفح تاني.';
-    }
-    S.ui.moreOpen = false;
-    render();
-}
 
 function moreSheet() {
     if (!S.ui || !S.ui.moreOpen) return '';
@@ -1799,8 +1817,6 @@ function moreSheet() {
         '<div class="f-more-grid">' + items.map(([to, label]) =>
             '<a class="f-more-item' + (S.route === to ? ' is-on' : '') + '" href="#' + to + '" data-act="closeMore">' + esc(label) + '</a>').join('') +
         '</div>' +
-        '<div class="f-backup"><button type="button" class="f-more-item f-backup-btn" data-act="exportBackup">نزّل نسخة من بياناتك</button>' +
-        '<p class="f-hint">ملف واحد على جهازك فيه كل الأقسام والمجموعات والطلاب والحضور والدرجات والملاحظات. احتفظ بيه، وبيبقى بياناتك في مكان تاني غير الموقع.</p></div>' +
         '</div>';
 }
 
@@ -2231,8 +2247,9 @@ function viewHome() {
             : '<p class="f-p">' + esc(String(noteStu.note || '').trim() || 'مافيش ملاحظة.') + '</p>' +
               '<div class="f-stu-actions">' + btn('تعديل', 'noteEdit', { id: noteStu.id }, 'quiet', true) + btn('إغلاق', 'noteHide', null, 'quiet', true) + '</div>'), 'f-notecard');
 
-    return noteCard + '<div class="f-home-head"><div><strong>' + esc(className(cls)) + '</strong>' +
+    return noteCard + '<div class="f-home-head ' + accClass6(deptIndexIn(deptKeyOf(cls))) + '"><div><strong>' + esc(className(cls)) + '</strong>' +
         '<span>' + esc(deptLabel(cls)) + ' · ' + esc(longDate(new Date())) + (g ? ' · ' + esc(g) : '') + '</span></div>' +
+        '<span class="f-home-count-chip">' + esc(studentsWord(roster.length)) + '</span>' +
         btn('رسالة للكل', 'homeMsgOn', null, 'primary', true) + '</div>' +
         (offDay ? '<div class="f-home-last">' +
             '<span>مش يوم حصة. اللي بتسجله هنا بيتحفظ على النهاردة (' + esc(longDate(new Date())) + ').</span>' +
@@ -2447,14 +2464,85 @@ function groupSessions(cls, period) {
     }
     return out;
 }
+/* ورقة حصة واحدة: عرضي، يوم وتاريخ فوق، وعمود «غياب» يتعلّم عليه اللي غاب، والباقي حاضر */
+function dayTimes(cls) {
+    if (!cls) return [''];
+    if (Array.isArray(cls.times) && cls.times.length) return cls.times.filter(Boolean);
+    return [cls.time ? String(cls.time) : ''];
+}
+
+function lessonSheetHtml(cls, iso) {
+    if (!cls) return '';
+    const roster = rosterOf(cls.id).slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+    const day = iso || dateForClass(cls);
+    const times = dayTimes(cls);
+    const n = Math.max(1, times.length);
+    const head = times.map((t) =>
+        '<th class="ab"><span class="tm">' + esc(timeLabel(t) || 'الحصة') + '</span>' +
+        '<span class="gh">غياب</span></th>').join('');
+    const body = roster.map((st, i) =>
+        '<tr><td class="n">' + (i + 1) + '</td><td class="nm">' + esc(st.name) + '</td>' +
+        times.map(() => '<td class="ab"><span class="bx"></span></td>').join('') +
+        '<td class="nt"></td></tr>').join('');
+    return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
+        '<title>حضور ' + esc(className(cls)) + '</title><style>' +
+        '@page{size:A4 landscape;margin:10mm}' +
+        '*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
+        'body{font-family:"Segoe UI",Tahoma,Arial,sans-serif;color:#000;margin:0;background:#fff}' +
+        'table{width:100%;border-collapse:collapse;table-layout:fixed}' +
+        'thead{display:table-header-group}' +
+        'tr{page-break-inside:avoid;break-inside:avoid}' +
+        '.hdr{padding:0 0 5mm}' +
+        '.hdr h1{font-size:16pt;margin:0 0 2mm;font-weight:800}' +
+        '.hdr p{font-size:11pt;margin:0}' +
+        'th,td{border:1pt solid #000;padding:2.4mm 2mm}' +
+        'th{font-size:10.5pt;font-weight:800;background:#fff}' +
+        'th.n,td.n{width:4mm;text-align:center;font-size:10pt;padding:2.4mm .2mm}' +
+        'td.nm{width:62mm;font-size:12pt;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        'th.ab,td.ab{width:24mm;text-align:center}' +
+        'th.ab .tm{display:block;font-size:10pt;font-weight:800}' +
+        'th.ab .gh{display:block;font-size:9pt;font-weight:700;margin-top:1mm}' +
+        'td.ab .bx{display:inline-block;width:6mm;height:6mm;border:1pt solid #000}' +
+        'td.nt{width:auto}' +
+        '</style></head><body>' +
+        '<div class="hdr"><h1>حضور — ' + esc(className(cls)) + '</h1>' +
+        '<p>' + esc(DAYS[new Date(day + 'T00:00:00').getDay()]) + ' ' + esc(fmtIso(day)) + ' · ' +
+        esc(TEACHER.name) + ' · ' + esc(TEACHER.subject) + ' · ' + esc(studentsWord(roster.length)) +
+        ' · ' + (n > 1 ? n + ' حصص في اليوم' : 'حصة واحدة') +
+        ' · علّم على اللي غاب في كل حصة، والباقي حاضر</p></div>' +
+        '<table><thead><tr><th class="n">#</th><th class="nm">اسم الطالب</th>' + head +
+        '<th class="nt">ملاحظات</th></tr></thead>' +
+        '<tbody>' + body + '</tbody></table></body></html>';
+}
+
+function printLessonSheet(cls, iso) {
+    const html = lessonSheetHtml(cls, iso);
+    if (!html) return;
+    try {
+        const f = document.createElement('iframe');
+        f.setAttribute('aria-hidden', 'true');
+        f.style.cssText = 'position:fixed;left:-9999px;top:0;width:0;height:0;border:0';
+        document.body.appendChild(f);
+        const d = f.contentWindow.document;
+        d.open(); d.write(html); d.close();
+        setTimeout(function () {
+            try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { /* blocked */ }
+            setTimeout(function () { try { f.remove(); } catch (e) { /* gone */ } }, 2000);
+        }, 350);
+    } catch (e) {
+        S.err = 'مش قادر أفتح ورقة الطباعة.';
+        render();
+    }
+}
+
 function groupSheetHtml(cls, period) {
     if (!cls) return '';
     const per = period === '1m' ? '1m' : '2w';
     const sessions = groupSessions(cls, per);
     const rows = groupFileRows(cls);
     const cell = '<div class="cell">' +
-        '<span class="t"><i></i>حاضر</span><span class="t"><i></i>غائب</span>' +
-        '<span class="t"><i></i>متأخر</span><span class="t"><i></i>مستأذن</span></div>';
+        '<span class="t" title="حاضر"><i><b>ح</b></i></span><span class="t" title="غائب"><i><b>غ</b></i></span>' +
+        '<span class="t" title="متأخر"><i><b>ت</b></i></span><span class="t" title="مستأذن"><i><b>إ</b></i></span></div>';
     const head = sessions.map((d) => '<th class="sc"><span class="d1">' + esc(DAYS[d.getDay()]) + '</span>' +
         '<span class="d2">' + d.getDate() + '/' + (d.getMonth() + 1) + '</span></th>').join('');
     const body = rows.map((r) => '<tr><td class="n">' + r.n + '</td><td class="nm">' + esc(r.name) + '</td>' +
@@ -2471,32 +2559,187 @@ function groupSheetHtml(cls, period) {
         'table{width:100%;border-collapse:collapse;table-layout:fixed}' +
         'thead{display:table-header-group}' +
         'tr{page-break-inside:avoid;break-inside:avoid}' +
-        '.hdr{padding:0 0 3mm}' +
+        '.hdr{padding:0 0 2.5mm}' +
         '.hdr h1{font-size:13pt;margin:0 0 1mm;font-weight:800}' +
         '.hdr p{font-size:9pt;margin:0}' +
         'th,td{border:1pt solid #000;padding:1mm}' +
         'th{font-size:8pt;font-weight:800}' +
-        '.sc{width:' + (landscape ? '20mm' : '26mm') + '}' +
+        '.sc{width:' + (landscape ? '13mm' : '15mm') + '}' +
         '.sc .d1{display:block;font-size:7pt;font-weight:700}' +
         '.sc .d2{display:block;font-size:7.5pt}' +
-        'td.n{width:6mm;text-align:center;font-size:8pt}' +
+        'th.n,td.n{width:4mm;text-align:center;font-size:8pt;padding:2.4mm .2mm}' +
         'td.nm{width:34mm;font-size:9.5pt;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
         'td.nt{width:auto}' +
-        'td.c{padding:.6mm}' +
-        '.cell{display:grid;grid-template-columns:1fr 1fr;gap:.4mm .8mm;font-size:' + (landscape ? '5.6pt' : '6.6pt') + ';line-height:1.15}' +
-        '.t{display:inline-flex;align-items:center;gap:.5mm;white-space:nowrap}' +
-        '.t i{display:inline-block;width:2.4mm;height:2.4mm;border:.7pt solid #000}' +
+        'td.c{padding:.4mm}' +
+        '.cell{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.15mm;font-size:' + (landscape ? '6pt' : '6.4pt') + ';line-height:1}' +
+        '.t{display:flex;align-items:center;justify-content:center}' +
+        '.t i{position:relative;display:block;width:3.1mm;height:3.1mm;border:.7pt solid #000}' +
+        '.t i b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:4.4pt;font-weight:700;color:#8a8a8a;line-height:1}' +
         '</style></head><body>' +
         '<div class="hdr"><h1>كشف حضور — ' + esc(className(cls)) + '</h1>' +
         '<p>' + esc(TEACHER.name) + ' · ' + esc(TEACHER.subject) + ' · ' + perLabel +
+        ' · ح حاضر · غ غائب · ت متأخر · إ مستأذن' +
         (from ? ' · من ' + from + ' إلى ' + to : '') + ' · ' + sessions.length + ' حصة</p></div>' +
         '<table><thead>' +
-        '<tr><td colspan="' + (sessions.length + 3) + '" class="hdr" style="border:0;padding:0 0 2mm">' +
-        '<b style="font-size:9.5pt">' + esc(className(cls)) + ' · ' + perLabel +
-        (from ? ' · ' + from + ' → ' + to : '') + '</b></td></tr>' +
         '<tr><th class="n">#</th><th class="nm">اسم الطالب</th>' + head + '<th class="nt">ملاحظات</th></tr>' +
         '</thead><tbody>' + body + '</tbody></table></body></html>';
 }
+/* ===== تنزيل الكشف PDF: نفس ورقة الطباعة بالحرف، متصوّرة بدقة عالية جوه ملف PDF حقيقي =====
+   ليه صورة مش نص؟ عشان العربي يطلع مضبوط وموصول صح على أي متصفح من غير أي مكتبة بره،
+   والملف بيشتغل أوفلاين 100%. */
+function sheetPage(per) {
+    return per === '1m'
+        ? { w: 1123, h: 794, pw: 841.89, ph: 595.28 }
+        : { w: 794, h: 1123, pw: 595.28, ph: 841.89 };
+}
+
+function pdfFromJpegPages(pages, pw, ph) {
+    const enc = new TextEncoder();
+    const chunks = [];
+    let len = 0;
+    const push = (x) => {
+        const b = typeof x === 'string' ? enc.encode(x) : x;
+        chunks.push(b); len += b.length;
+    };
+    const offsets = [];
+    push('%PDF-1.4\n');
+    const obj = (n, body) => { offsets[n] = len; push(n + ' 0 obj\n' + body + '\nendobj\n'); };
+    const n = pages.length;
+    obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+    const kids = [];
+    for (let i = 0; i < n; i++) kids.push((3 + i * 3) + ' 0 R');
+    obj(2, '<< /Type /Pages /Count ' + n + ' /Kids [' + kids.join(' ') + '] >>');
+    for (let i = 0; i < n; i++) {
+        const pn = 3 + i * 3, cn = pn + 1, imn = pn + 2;
+        obj(pn, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pw + ' ' + ph +
+            '] /Resources << /XObject << /Im' + i + ' ' + imn + ' 0 R >> >> /Contents ' + cn + ' 0 R >>');
+        const stream = 'q ' + pw + ' 0 0 ' + ph + ' 0 0 cm /Im' + i + ' Do Q';
+        obj(cn, '<< /Length ' + stream.length + ' >>\nstream\n' + stream + '\nendstream');
+        const jpg = pages[i];
+        offsets[imn] = len;
+        push(imn + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + jpg.w + ' /Height ' + jpg.h +
+            ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpg.bytes.length +
+            ' >>\nstream\n');
+        push(jpg.bytes);
+        push('\nendstream\nendobj\n');
+    }
+    const total = 3 + n * 3;
+    const xref = len;
+    let x = 'xref\n0 ' + total + '\n0000000000 65535 f \n';
+    for (let i = 1; i < total; i++) x += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+    push(x);
+    push('trailer\n<< /Size ' + total + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
+    const out = new Uint8Array(len);
+    let p = 0;
+    chunks.forEach((c) => { out.set(c, p); p += c.length; });
+    return out;
+}
+
+async function sheetPdfBytes(cls, per) {
+    return sheetPdfBytesFromHtml(groupSheetHtml(cls, per), per);
+}
+
+async function sheetPdfBytesFromHtml(html, per) {
+    const page = sheetPage(per);
+    if (!html) return null;
+    const extra = '<style>html,body{background:#fff}body{margin:0;padding:8mm}' +
+        '@page{size:auto;margin:0}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}</style>';
+    const doc = html.replace('</head>', extra + '</head>');
+    const f = document.createElement('iframe');
+    f.setAttribute('aria-hidden', 'true');
+    f.style.cssText = 'position:fixed;left:-10000px;top:0;border:0;width:' + page.w + 'px;height:300px';
+    document.body.appendChild(f);
+    try {
+        const d = f.contentWindow.document;
+        d.open(); d.write(doc); d.close();
+        await new Promise((r) => setTimeout(r, 420));
+        const docH = Math.max(d.body.scrollHeight, d.documentElement.scrollHeight, page.h);
+        f.style.height = docH + 'px';
+        await new Promise((r) => setTimeout(r, 160));
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + page.w + '" height="' + docH + '">' +
+            '<foreignObject x="0" y="0" width="' + page.w + '" height="' + docH + '">' +
+            new XMLSerializer().serializeToString(d.documentElement) + '</foreignObject></svg>';
+        const img = new Image();
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        await img.decode();
+        const scale = 2;
+        const full = document.createElement('canvas');
+        full.width = page.w * scale;
+        full.height = Math.round(docH * scale);
+        const fx = full.getContext('2d');
+        fx.fillStyle = '#fff';
+        fx.fillRect(0, 0, full.width, full.height);
+        fx.drawImage(img, 0, 0, full.width, full.height);
+        const pageH = page.h * scale;
+        const count = Math.max(1, Math.ceil(full.height / pageH));
+        const pages = [];
+        for (let i = 0; i < count; i++) {
+            const c = document.createElement('canvas');
+            c.width = full.width;
+            c.height = pageH;
+            const cx = c.getContext('2d');
+            cx.fillStyle = '#fff';
+            cx.fillRect(0, 0, c.width, c.height);
+            cx.drawImage(full, 0, -i * pageH);
+            const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.92));
+            pages.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: c.width, h: c.height });
+        }
+        return pdfFromJpegPages(pages, page.pw, page.ph);
+    } finally {
+        try { f.remove(); } catch (e) { /* gone */ }
+    }
+}
+
+async function downloadLessonPdf(cls) {
+    if (!cls || S.ui.pdfBusy) return;
+    S.ui.pdfBusy = true;
+    S.ui.pdfMsg = '';
+    render();
+    try {
+        const bytes = await sheetPdfBytesFromHtml(lessonSheetHtml(cls), '1m');
+        if (!bytes) throw new Error('no sheet');
+        const blob = new Blob([bytes], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'حصة-' + className(cls) + '.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* gone */ } }, 5000);
+        S.ui.pdfMsg = 'نزل ملف PDF (' + Math.max(1, Math.round(bytes.length / 1024)) + ' كيلو).';
+    } catch (e) {
+        S.ui.pdfMsg = 'مش قادر أجهّز الـPDF. جرّب «نسخة للطباعة» واختار «حفظ كـPDF».';
+    }
+    S.ui.pdfBusy = false;
+    render();
+}
+
+async function downloadSheetPdf(cls, per) {
+    if (!cls || S.ui.pdfBusy) return;
+    S.ui.pdfBusy = true;
+    S.ui.pdfMsg = '';
+    render();
+    try {
+        const bytes = await sheetPdfBytes(cls, per);
+        if (!bytes) throw new Error('no sheet');
+        const blob = new Blob([bytes], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'حضور-' + className(cls) + '-' + (per === '1m' ? 'شهر' : 'أسبوعين') + '.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* gone */ } }, 5000);
+        S.ui.pdfMsg = 'نزل ملف PDF (' + Math.max(1, Math.round(bytes.length / 1024)) + ' كيلو).';
+    } catch (e) {
+        S.ui.pdfMsg = 'مش قادر أجهّز الـPDF. جرّب «نسخة للطباعة» واختار «حفظ كـPDF».';
+    }
+    S.ui.pdfBusy = false;
+    render();
+}
+
 function printGroupSheet(cls, period) {
     const html = groupSheetHtml(cls, period);
     if (!html) return;
@@ -2522,20 +2765,21 @@ function viewClasses() {
     const ui = S.ui;
     const groups = depts();
 
-    const groupRow = (c) => {
+    const groupRow = (c, mixed) => {
         const n = rosterOf(c.id).length;
         const g = groupLine(c);
         const actions = ui.confirmClass === c.id
             ? btn('أكيد، امسح', 'removeClass', { id: c.id }, 'danger', true) + btn('رجوع', 'cancelConfirm', null, 'quiet', true)
-            : (canDo('sections') ? btn('تعديل', 'editClass', { id: c.id }, 'quiet', true) + btn('مين يشوف', 'openAudience', { kind: 'class', id: c.id }, 'quiet', true) : '') +
+            : (canDo('sections') ? btn('تعديل', 'editClass', { id: c.id }, 'open', true) + btn('مين يشوف', 'openAudience', { kind: 'class', id: c.id }, 'quiet', true) : '') +
               btn('طلابه', 'openStudents', { id: c.id }, 'quiet', true) +
               btn('نزّل ملف الطلبة', 'dlStudents', { id: c.id }, 'quiet', true) +
               btn('نسخة للطباعة', 'printSheet', { id: c.id }, 'quiet', true) +
-              (canDo('delete') ? btn('امسح', 'askRemoveClass', { id: c.id }, 'quiet', true) : '');
+              btn('نزّل PDF', 'pdfSheet', { id: c.id }, 'quiet', true) +
+              (canDo('delete') ? btn('امسح', 'askRemoveClass', { id: c.id }, 'danger-quiet', true) : '');
         return '<li class="f-row f-row-class"><div class="f-row-main"><span class="f-row-name">' + esc(className(c)) +
             (cls && c.id === cls.id ? '<span class="f-now">الحالي</span>' : '') + '</span>' +
-            '<span class="f-row-sub">' + (g ? '<b>' + esc(g) + '</b> · ' : '') + studentsWord(n) + ' · ' + esc(c.subject || TEACHER.subject) +
-            ' · يشوفه: ' + esc(audienceLabel(c.audience, rosterOf(c.id))) +
+            '<span class="f-row-sub">' + (g ? '<b>' + esc(g) + '</b> · ' : '') + studentsWord(n) +
+            (mixed ? ' · يشوفه: ' + esc(audienceLabel(c.audience, rosterOf(c.id))) : '') +
             (c.examPlace ? '<br>الامتحان في: ' + esc(c.examPlace) : '') +
             (c.waGroup ? '<br><a class="f-link" href="' + esc(fixUrl(c.waGroup)) + '" target="_blank" rel="noreferrer">جروب المجموعة</a>' : '') +
             (c.payUrl ? '<br><a class="f-link" href="' + esc(fixUrl(c.payUrl)) + '" target="_blank" rel="noreferrer">لينك الدفع</a>' : '') +
@@ -2544,11 +2788,20 @@ function viewClasses() {
     };
 
     const blocks = [];
-    groups.forEach((d) => {
-        blocks.push(card(sec(d.year + ' · ' + d.type,
-            groupsWord(d.groups.length) + ' · ' + studentsWord(deptStudents(d))) +
-            '<ul class="f-list f-list-gap">' + d.groups.map(groupRow).join('') + '</ul>' +
-            (canDo('sections') ? '<div class="f-stu-actions">' + btn('ضيف مجموعة هنا', 'newGroupIn', { id: d.key }, 'quiet', true) + '</div>' : '')));
+    groups.forEach((d, di) => {
+        const mixed = deptAudience(d) === 'مختلف';
+        const dayLine = deptDays(d);
+        blocks.push('<div class="f-card f-dept ' + accClass6(di) + '">' +
+            '<div class="f-dept-head">' +
+            '<div class="f-dept-top"><h2 class="f-dept-name">' + esc(d.year) + '</h2>' +
+            '<span class="f-dept-count">' + esc(studentsWord(deptStudents(d))) + '</span></div>' +
+            '<div class="f-dept-sub">' + esc(d.type) + ' · ' + esc(deptSubject(d)) + ' · ' + esc(groupsWord(d.groups.length)) +
+            (dayLine ? ' · ' + esc(dayLine) : '') + '</div>' +
+            '<p class="f-dept-see">يشوفه: ' + esc(deptAudience(d)) + '</p>' +
+            '</div>' +
+            '<ul class="f-list f-list-gap">' + d.groups.map((c) => groupRow(c, mixed)).join('') + '</ul>' +
+            (canDo('sections') ? '<div class="f-stu-actions f-dept-actions">' + btn('ضيف مجموعة هنا', 'newGroupIn', { id: d.key }, 'quiet', true) + '</div>' : '') +
+            '</div>');
         if (canDo('sections') && ui.editClassId && d.groups.some((c) => c.id === ui.editClassId)) blocks.push(classForm(true));
         if (canDo('sections') && !ui.editClassId && ui.clsDept === d.key) blocks.push(classForm(false));
     });
@@ -2616,8 +2869,15 @@ function classForm(editing) {
         '<button type="button" class="f-chip' + (days.indexOf(i) >= 0 ? ' is-on' : '') + '" data-act="toggleDay" data-day="' + i + '">' + d + '</button>'
     ).join('');
     return card(sec(title, hint) +
-        '<form class="f-form" data-submit="' + (editing ? 'saveClass' : 'addClass') + '">' +
+        '<form class="f-form f-form-cls" data-submit="' + (editing ? 'saveClass' : 'addClass') + '">' +
+        '<fieldset class="f-fblock acc-0"><legend class="f-fblock-t">القسم والمادة</legend>' +
         (inDept ? deptFixed : '<div class="f-form-row' + ((ui.typesOpen || ui.yearsOpen) ? ' has-open' : '') + '">' + yearSel + typeSel + '</div>') +
+        '<div class="f-form-row"><label class="f-field"><span class="f-field-label">المادة</span>' +
+        '<input class="f-input" data-model="clsSubject" value="' + esc(ui.clsSubject || '') + '" placeholder="لغة عربية"></label>' +
+        '<label class="f-field"><span class="f-field-label">المرحلة</span>' +
+        '<input class="f-input" data-model="clsStage" value="' + esc(ui.clsStage || '') + '" placeholder="ثانوي"></label></div>' +
+        '</fieldset>' +
+        '<fieldset class="f-fblock acc-1"><legend class="f-fblock-t">المجموعة</legend>' +
         '<label class="f-field"><span class="f-field-label">اسم المجموعة</span>' +
         '<input class="f-input" data-model="clsName" value="' + esc(ui.clsName || '') + '" placeholder="مثال: مجموعة الخميس"></label>' +
         '<div class="f-field"><span class="f-field-label">أيام المجموعة</span>' +
@@ -2625,10 +2885,8 @@ function classForm(editing) {
         '<span class="f-hint">دوس على اليوم أو الأيام اللي المجموعة بتجتمع فيها. ينفع أكتر من يوم.</span></div>' +
         '<label class="f-field"><span class="f-field-label">ميعاد المجموعة</span>' +
         '<input class="f-input" type="time" dir="ltr" data-model="clsTime" value="' + esc(ui.clsTime || '') + '"></label>' +
-        '<div class="f-form-row"><label class="f-field"><span class="f-field-label">المادة</span>' +
-        '<input class="f-input" data-model="clsSubject" value="' + esc(ui.clsSubject || '') + '" placeholder="لغة عربية"></label>' +
-        '<label class="f-field"><span class="f-field-label">المرحلة</span>' +
-        '<input class="f-input" data-model="clsStage" value="' + esc(ui.clsStage || '') + '" placeholder="ثانوي"></label></div>' +
+        '</fieldset>' +
+        '<fieldset class="f-fblock acc-2"><legend class="f-fblock-t">زيادات (اختياري)</legend>' +
         '<label class="f-field"><span class="f-field-label">مكان الامتحان (اختياري)</span>' +
         '<input class="f-input" data-model="clsExam" value="' + esc(ui.clsExam || '') + '" placeholder="مثال: سنتر النور — الدور التاني"></label>' +
         '<label class="f-field"><span class="f-field-label">لينك جروب الواتساب (اختياري)</span>' +
@@ -2638,6 +2896,7 @@ function classForm(editing) {
         '<label class="f-field"><span class="f-field-label">لينك الدفع (اختياري)</span>' +
         '<input class="f-input" dir="ltr" inputmode="url" data-model="clsPay" value="' + esc(ui.clsPay || '') + '" placeholder="لينك فودافون كاش أو انستاباي"></label>' +
         '<p class="f-hint">الجروب ولينك الدفع بيظهروا للطلبة وأولياء الأمور في صفحة المجموعة، واللينك بيفتح بره التطبيق.</p>' +
+        '</fieldset>' +
         '<div class="f-stu-actions">' +
         '<button type="button" data-act="submit" class="f-btn f-btn-primary">' + (editing ? 'حفظ التعديلات' : 'أضف المجموعة') + '</button>' +
         (editing ? btn('إلغاء', 'cancelEditClass', null, 'quiet') : (inDept ? btn('إلغاء', 'closeGroupForm', null, 'quiet') : '')) +
@@ -2701,37 +2960,64 @@ function viewTeam() {
     if (!S.user || S.user.role !== 'teacher') return card(empty('الصفحة دي للمدرس بس.'));
     const ui = S.ui;
     const list = S.assistants || [];
-    const perms = ui.aPerms || {};
+
+    /* فورم واحد للمساعد: بيستخدمه «ضيف مساعد» و«تعديل» — نفس الحقول ونفس الشكل */
+    const asstForm = (a) => {
+        const editing = !!a;
+        const ap = editing ? (ui.asstPerms || {}) : (ui.aPerms || {});
+        const name = editing ? (ui.asstName || '') : (ui.aName || '');
+        const mail = editing
+            ? '<div class="f-field"><span class="f-field-label">الإيميل</span>' +
+              '<div class="f-asst-mail" dir="ltr">' + esc(a.email || '') + '</div>' +
+              '<span class="f-hint">الإيميل هو مفتاح دخوله ومش بيتغيّر من هنا. لو لازم يتغيّر، امسحه وضيفه تاني بالإيميل الجديد بنفس الصلاحيات.</span></div>'
+            : '<label class="f-field"><span class="f-field-label">الإيميل</span>' +
+              '<input class="f-input" dir="ltr" type="email" data-model="aEmail" value="' + esc(ui.aEmail || '') + '" placeholder="name@example.com"></label>';
+        const pass = editing
+            ? '<div class="f-form-row"><label class="f-field"><span class="f-field-label">كلمة السر الحالية</span>' +
+              '<input class="f-input" dir="ltr" data-model="asstCur" value="' + esc(ui.asstCur || '') + '" placeholder="لو هتغيّرها"></label>' +
+              '<label class="f-field"><span class="f-field-label">كلمة سر جديدة</span>' +
+              '<input class="f-input" dir="ltr" data-model="asstNew" value="' + esc(ui.asstNew || '') + '" placeholder="٦ حروف على الأقل"></label></div>' +
+              '<span class="f-hint">اكتب الحالية والجديدة وهتتغيّر على طول، والقديمة تبقى مش شغالة. لو مش عارفها، ابعتله رابط يغيّرها بنفسه.</span>'
+            : '<label class="f-field"><span class="f-field-label">كلمة السر</span>' +
+              '<input class="f-input" dir="ltr" data-model="aPass" value="' + esc(ui.aPass || '') + '" placeholder="٦ حروف على الأقل"></label>';
+        const actions = editing
+            ? '<div class="f-stu-actions">' + btn('حفظ', 'saveAssistant', { id: a.uid }, 'primary') +
+              btn('ابعتله رابط كلمة سر', 'asstReset', { id: a.uid }, 'quiet') +
+              btn('إلغاء', 'closeAsst', null, 'quiet') + '</div>'
+            : '<button type="button" data-act="submit" class="f-btn f-btn-primary">أضف المساعد</button>';
+        const msg = editing ? ui.asstMsg : ui.aMsg;
+        const bad = editing ? ui.asstErr : ui.aErr;
+        const body = '<div class="f-field"><span class="f-field-label">اسم المساعد</span>' +
+            '<input class="f-input" data-model="' + (editing ? 'asstName' : 'aName') + '" value="' + esc(name) + '" placeholder="مثال: أ. محمد"></div>' +
+            mail + pass +
+            '<div class="f-field"><span class="f-field-label">هيعمل إيه؟</span>' +
+            '<div class="f-chips" role="group" aria-label="صلاحيات المساعد">' + PERMS.map((pp) =>
+                '<button type="button" class="f-chip' + (ap[pp[0]] ? ' is-on' : '') + '" data-act="' + (editing ? 'asstPerm' : 'aPerm') +
+                '" data-key="' + pp[0] + '">' + esc(pp[1]) + '</button>'
+            ).join('') + '</div>' +
+            '<span class="f-hint">اللي مش مختاره مش هيشوفه ولا يقدر يعمله.</span></div>' +
+            actions +
+            (msg ? '<p class="' + (bad ? 'f-err' : 'f-ok') + '">' + esc(msg) + '</p>' : '');
+        return editing
+            ? '<li class="f-row f-asst-edit"><div class="f-row-main"><div class="f-form">' + body + '</div></div></li>'
+            : '<form class="f-form" data-submit="addAssistant">' + body + '</form>';
+    };
 
     const rows = list.length ? '<ul class="f-list">' + list.map((a) => {
-        const mine = PERMS.filter((p) => (a.perms || {})[p[0]] === true).map((p) => p[1]);
+        const mine = PERMS.filter((pp) => (a.perms || {})[pp[0]] === true).map((pp) => pp[1]);
         const del = ui.confirmAssistant === a.uid
             ? btn('أكيد، امسح', 'removeAssistant', { id: a.uid }, 'danger', true) + btn('رجوع', 'cancelConfirm', null, 'quiet', true)
             : btn('امسح', 'askRemoveAssistant', { id: a.uid }, 'quiet', true);
         return '<li class="f-row"><span class="f-avatar">' + esc(String(a.name || a.email || '?').charAt(0)) + '</span>' +
             '<div class="f-row-main"><span class="f-row-name">' + esc(a.name || a.email) + '</span>' +
             '<span class="f-row-sub">' + esc(a.email || '') + '<br>' + esc(mine.length ? 'بيعمل: ' + mine.join(' · ') : 'قراءة بس') + '</span></div>' +
-            '<span class="f-row-actions">' + del + '</span></li>';
+            '<span class="f-row-actions">' + btn('تعديل', 'editAssistant', { id: a.uid }, 'open', true) + del + '</span></li>' +
+            (ui.asstEdit === a.uid ? asstForm(a) : '');
     }).join('') + '</ul>' : empty('مافيش مساعدين لسه. ضيف واحد من تحت.');
 
     return card(sec('المساعدين', list.length ? list.length + ' مساعد' : '') + rows +
-            '<p class="f-hint">المساعد بيدخل بإيميله وكلمة السر من باب «مساعد»، وبيشوف الأقسام والطلبة، وبيعمل اللي تسمح له بيه بس.</p>') +
-        card(sec('ضيف مساعد') +
-            '<form class="f-form" data-submit="addAssistant">' +
-            '<label class="f-field"><span class="f-field-label">اسم المساعد</span>' +
-            '<input class="f-input" data-model="aName" value="' + esc(ui.aName || '') + '" placeholder="مثال: أ. محمد"></label>' +
-            '<label class="f-field"><span class="f-field-label">الإيميل</span>' +
-            '<input class="f-input" dir="ltr" type="email" data-model="aEmail" value="' + esc(ui.aEmail || '') + '" placeholder="name@example.com"></label>' +
-            '<label class="f-field"><span class="f-field-label">كلمة السر</span>' +
-            '<input class="f-input" dir="ltr" data-model="aPass" value="' + esc(ui.aPass || '') + '" placeholder="٦ حروف على الأقل"></label>' +
-            '<div class="f-field"><span class="f-field-label">هيعمل إيه؟</span>' +
-            '<div class="f-chips" role="group" aria-label="صلاحيات المساعد">' + PERMS.map((p) =>
-                '<button type="button" class="f-chip' + (perms[p[0]] ? ' is-on' : '') + '" data-act="aPerm" data-key="' + p[0] + '">' + esc(p[1]) + '</button>'
-            ).join('') + '</div>' +
-            '<span class="f-hint">الافتراضي: يسجل حضور ويدخل درجات، من غير مسح. انت اللي بتحدد.</span></div>' +
-            '<button type="button" data-act="submit" class="f-btn f-btn-primary">أضف المساعد</button>' +
-            (ui.aMsg ? '<p class="' + (ui.aErr ? 'f-err' : 'f-ok') + '">' + esc(ui.aMsg) + '</p>' : '') +
-            '</form>');
+            '<p class="f-hint">المساعد بيدخل بإيميله وكلمة السر من باب «مساعد»، وبيشوف الأقسام والطلبة، وبيعمل اللي تسمح له بيه بس. دوس «تعديل» على أي مساعد تغيّر اسمه أو صلاحياته أو كلمة سره.</p>') +
+        card(sec('ضيف مساعد') + asstForm(null));
 }
 
 /* ============================ 13b. STUDENTS =========================== */
@@ -3165,13 +3451,20 @@ function viewStudents() {
     const typeChips = Array.from(new Set(S.students.map((st) => String(st.type || '').trim()).filter(Boolean)));
     const groupSheetBtns = '<div class="f-stu-actions f-sheet-btns">' +
         btn('نزّل ملف الطلبة', 'dlStudents', { id: cls.id }, 'quiet', true) +
-        btn('نسخة للطباعة', 'printSheet', { id: cls.id }, 'quiet', true) + '</div>' +
+        btn('نسخة للطباعة', 'printSheet', { id: cls.id }, 'quiet', true) +
+        btn('نزّل PDF', 'pdfSheet', { id: cls.id }, 'quiet', true) + '</div>' +
         (S.ui.printPick === cls.id
-            ? '<div class="f-stu-actions f-sheet-btns"><span class="f-hint">الكشف لمدة قد إيه؟</span>' +
-              btn('أسبوعين', 'printSheet2w', { id: cls.id }, 'primary', true) +
-              btn('شهر', 'printSheet1m', { id: cls.id }, 'primary', true) +
+            ? '<div class="f-stu-actions f-sheet-btns"><span class="f-hint">' +
+              (S.ui.pdfBusy ? 'بيتجهّز… استنى شوية' : 'نسخة للطباعة ولا ملف PDF؟') + '</span>' +
+              btn('نسخة للطباعة — أسبوعين', 'printSheet2w', { id: cls.id }, 'primary', true) +
+              btn('نسخة للطباعة — شهر', 'printSheet1m', { id: cls.id }, 'primary', true) +
+              btn('نزّل PDF — أسبوعين', 'pdfSheet2w', { id: cls.id }, 'quiet', true) +
+              btn('نزّل PDF — شهر', 'pdfSheet1m', { id: cls.id }, 'quiet', true) +
+              btn('حصة واحدة — نسخة للطباعة', 'printLesson', { id: cls.id }, 'quiet', true) +
+              btn('حصة واحدة — نزّل PDF', 'pdfLesson', { id: cls.id }, 'quiet', true) +
               btn('إلغاء', 'printCancel', null, 'quiet', true) + '</div>'
-            : '');
+            : '') +
+        (S.ui.pdfMsg ? '<p class="f-hint">' + esc(S.ui.pdfMsg) + '</p>' : '');
     const typeBar = typeChips.length > 1
         ? '<div class="f-chips f-typebar" role="group" aria-label="نوع الطالب">' +
           '<button type="button" class="f-chip' + (!typeFilter ? ' is-on' : '') + '" data-act="pickType" data-key="">الكل</button>' +
@@ -4189,6 +4482,30 @@ function viewMyReport() {
                 '<span class="f-pill is-' + (student.attendance[d] || 'none') + '">' + esc(MARK_LABEL[student.attendance[d]] || 'مش مسجّل') + '</span></li>').join('') + '</ul>')
         : '';
 
+    const isExam = (g) => /امتحان|اختبار/.test(String(g.title || ''));
+    const exams = mine.filter(isExam).slice().sort((a, b) => {
+        const da = String(a.date || ''), db = String(b.date || '');
+        if (!da && !db) return 0;
+        if (!da) return 1;
+        if (!db) return -1;
+        return da < db ? 1 : (da > db ? -1 : 0);
+    });
+    const examsCard = '<div class="f-card f-dept acc-1">' +
+        '<div class="f-dept-head">' +
+        '<div class="f-dept-top"><h2 class="f-dept-name">الامتحانات</h2>' +
+        '<span class="f-dept-count">' + (exams.length ? exams.length + ' امتحان' : 'لسه مفيش') + '</span></div>' +
+        '<div class="f-dept-sub">كل امتحان بتاريخه ودرجته ونسبته، الأحدث الأول</div>' +
+        '</div>' +
+        (exams.length
+            ? '<ul class="f-list">' + exams.map((g) =>
+                '<li class="f-row f-exam-row"><span class="f-row-main">' +
+                '<span class="f-row-name">' + esc(g.title) + '</span>' +
+                '<span class="f-row-sub">' + (g.date ? esc(fmtIso(g.date)) : 'من غير تاريخ') +
+                ' · <bdi dir="ltr">' + esc(g.score) + ' / ' + esc(g.max) + '</bdi> · ' + Math.round(gradePct(g)) + '٪</span>' +
+                '</span></li>').join('') + '</ul>'
+            : '<p class="f-hint">لسه مفيش امتحانات متسجلة. أول امتحان تاخده هتلاقيه هنا.</p>') +
+        '</div>';
+
     const gradesCard = card(sec('درجاتي', mine.length ? mine.length + ' تقييم' : 'لسه مفيش درجات') +
         (mine.length
             ? '<table class="f-table"><thead><tr><th>التقييم</th><th>درجتك</th><th>النسبة</th></tr></thead><tbody>' +
@@ -4206,7 +4523,7 @@ function viewMyReport() {
             ? '<p class="f-p">' + esc(student.note) + '</p>'
             : '<p class="f-hint">مفيش ملاحظة لسه.</p>'));
 
-    return head + attCard + daysCard + gradesCard + skillsCard + noteCard;
+    return head + attCard + daysCard + examsCard + gradesCard + skillsCard + noteCard;
 }
 
 function viewStudent() {
@@ -4522,10 +4839,6 @@ document.addEventListener('click', (ev) => {
     }
     if (act === 'openMore') { S.ui.moreOpen = true; render(); return; }
     if (act === 'showDatePick') { S.ui.datePick = true; render(); return; }
-    if (act === 'exportBackup') {
-        exportBackup();
-        return;
-    }
     if (act === 'closeMore') { S.ui.moreOpen = false; render(); return; }
     if (act === 'repMode') { S.ui.repMode = el.getAttribute('data-mode') || 'student'; render(); return; }
     if (act === 'attStep') {
@@ -5038,6 +5351,75 @@ document.addEventListener('click', (ev) => {
 
     if (act === 'askRemoveClass') { ui.confirmClass = id; render(); return; }
     if (act === 'askRemoveStudent') { ui.confirmStudent = id; render(); return; }
+    if (act === 'editAssistant') {
+        const a = (S.assistants || []).find((x) => x.uid === id);
+        if (!a) return;
+        ui.asstEdit = id;
+        ui.asstName = a.name || '';
+        ui.asstPerms = Object.assign({}, a.perms || {});
+        ui.asstCur = '';
+        ui.asstNew = '';
+        ui.asstMsg = '';
+        ui.asstErr = false;
+        render();
+        return;
+    }
+    if (act === 'asstPerm') {
+        ui.asstPerms = Object.assign({}, ui.asstPerms || {});
+        ui.asstPerms[akey] = !ui.asstPerms[akey];
+        render();
+        return;
+    }
+    if (act === 'closeAsst') {
+        ui.asstEdit = '';
+        ui.asstCur = '';
+        ui.asstNew = '';
+        ui.asstMsg = '';
+        render();
+        return;
+    }
+    if (act === 'asstReset') {
+        const a = (S.assistants || []).find((x) => x.uid === id);
+        if (!a || !a.email) return;
+        guard(async () => {
+            try {
+                await Api.sendAssistantReset(a.email);
+                ui.asstMsg = 'اتبعت له رابط على ' + a.email + '، يغيّر كلمة السر بنفسه.';
+                ui.asstErr = false;
+            } catch (e) {
+                ui.asstMsg = friendlyError(e);
+                ui.asstErr = true;
+            }
+            render();
+        });
+        return;
+    }
+    if (act === 'saveAssistant') {
+        const a = (S.assistants || []).find((x) => x.uid === id);
+        if (!a) return;
+        const nw = String(ui.asstNew || '');
+        const cur = String(ui.asstCur || '');
+        if (nw && nw.length < 6) { ui.asstMsg = 'كلمة السر الجديدة ٦ حروف على الأقل.'; ui.asstErr = true; render(); return; }
+        if (nw && !cur) { ui.asstMsg = 'اكتب كلمة السر الحالية عشان أقدر أغيّرها، أو ابعتله رابط.'; ui.asstErr = true; render(); return; }
+        guard(async () => {
+            try {
+                await Api.updateAssistant(id, { name: String(ui.asstName || '').trim(), perms: Object.assign({}, ui.asstPerms || {}) });
+                if (nw) await Api.setAssistantPassword(a.email, cur, nw);
+                ui.asstMsg = nw ? 'اتحفظ، وكلمة السر اتغيّرت على طول.' : 'اتحفظ. الصلاحيات الجديدة بتشتغل من أول ما يفتح.';
+                ui.asstErr = false;
+                ui.asstCur = '';
+                ui.asstNew = '';
+                await refreshAssistants();
+            } catch (e) {
+                ui.asstMsg = (e && (e.code === 'auth/wrong-password' || e.code === 'auth/invalid-credential'))
+                    ? 'كلمة السر الحالية غلط. اتأكد منها، أو ابعتله رابط يغيّرها.'
+                    : friendlyError(e);
+                ui.asstErr = true;
+            }
+            render();
+        });
+        return;
+    }
     if (act === 'aPerm') {
         const akey = el.getAttribute('data-key');
         ui.aPerms = Object.assign({}, ui.aPerms || {});
@@ -5176,7 +5558,28 @@ document.addEventListener('click', (ev) => {
         printGroupSheet(c, act === 'printSheet1m' ? '1m' : '2w');
         return;
     }
-    if (act === 'printCancel') { ui.printPick = ''; render(); return; }
+    if (act === 'pdfSheet2w' || act === 'pdfSheet1m') {
+        const c = S.classes.find((x) => x.id === id) || currentClass();
+        downloadSheetPdf(c, act === 'pdfSheet1m' ? '1m' : '2w');
+        return;
+    }
+    if (act === 'printLesson') {
+        const c = S.classes.find((x) => x.id === id) || currentClass();
+        printLessonSheet(c);
+        return;
+    }
+    if (act === 'pdfLesson') {
+        const c = S.classes.find((x) => x.id === id) || currentClass();
+        downloadLessonPdf(c);
+        return;
+    }
+    if (act === 'pdfSheet') {
+        ui.printPick = id;
+        if (S.route !== '/students') S.route = '/students';
+        render();
+        return;
+    }
+    if (act === 'printCancel') { ui.printPick = ''; ui.pdfMsg = ''; render(); return; }
     if (act === 'removeStudent') {
         if (!cls) return;
         guard(async () => { await Api.removeStudent(cls.id, id); ui.confirmStudent = ''; await refresh(); await syncBoard(cls.id); });
@@ -5823,6 +6226,9 @@ function injectStyles() {
         '.f-home-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 12px}',
         '.f-home-head strong{display:block;font-size:17px;font-weight:800}',
         '.f-home-head span{display:block;font-size:12.5px;color:var(--f-ink3)}',
+        '.f-home-head{position:relative;padding-inline-start:13px}',
+        '.f-home-head::before{content:"";position:absolute;inset-block:1px;inset-inline-start:0;width:4px;border-radius:4px;background:var(--acc,var(--f-blue))}',
+        '.f-home-head .f-home-count-chip{display:inline-flex;align-items:center;font-size:12px;font-weight:700;color:var(--acc-ink,var(--f-blue-dark));background:var(--acc-soft,var(--f-blue-soft));border-radius:999px;padding:3px 10px;white-space:nowrap;border:1px solid var(--acc-soft,var(--f-blue-soft))}',
         '.f-home-list{display:block}',
         '.f-home-row{display:flex;align-items:center;justify-content:flex-start;gap:8px 10px;flex-wrap:wrap;padding:12px 10px;margin:0 -10px;border-bottom:1px solid var(--f-line)}',
         '.f-home-row:last-child{border-bottom:0}',
