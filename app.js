@@ -2218,7 +2218,6 @@ function viewHome() {
                   '</span>'
                 : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>' + (hasNote ? '<button type="button" class="f-seg-btn is-note has-note" data-act="noteShow" data-id="' + esc(st.id) + '">ملاحظة</button>' : '')) +
             (canGrades ? btn('الدرجة', 'homeGrade', { id: st.id }, 'quiet', true) : '') +
-            (canMsg ? btn('رسالة', 'openReport', { id: st.id }, 'quiet', true) : '') +
             '</div></li>';
     }).join('') + '</ul>' : card(empty('مفيش طلاب في المجموعة دي لسه. ضيفهم من صفحة «الطلاب».') +
         '<a class="f-btn f-btn-primary f-btn-inline" href="#/students">ضيف طالب</a>');
@@ -2405,6 +2404,95 @@ function firstRunCard(cls, roster) {
         (S.ui.nudgeMsg ? '<p class="f-ok">' + esc(S.ui.nudgeMsg) + '</p>' : ''), 'f-nudge');
 }
 
+/* كشف المجموعة: ملف يفتح في إكسل + ورقة تتطبع باليد */
+function groupFileRows(cls) {
+    return rosterOf(cls.id).map((st, i) => ({
+        n: i + 1, name: st.name || '', code: st.entry || '',
+        sphone: st.sphone || '', gphone: st.phone || ''
+    }));
+}
+function downloadGroupSheet(cls) {
+    if (!cls) return;
+    const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    const head = ['#', 'اسم الطالب', 'كود الطالب', 'تليفون الطالب', 'تليفون ولي الأمر', 'ملاحظات', 'حضور', 'واجب'];
+    const lines = [head.map(q).join(',')];
+    groupFileRows(cls).forEach((r) => lines.push([r.n, r.name, r.code, r.sphone, r.gphone, '', '', ''].map(q).join(',')));
+    const csv = '\ufeff' + lines.join('\r\n');
+    try {
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'طلبة-' + String(className(cls) || 'المجموعة').replace(/[\\/:*?"<>|]/g, '-') + '-' + todayIso() + '.csv';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () { try { URL.revokeObjectURL(url); a.remove(); } catch (e) { /* gone */ } }, 1500);
+        copyToast('نزل ملف المجموعة ✓');
+    } catch (e) {
+        S.err = 'مش قادر أنزّل الملف على الجهاز ده.';
+        render();
+    }
+}
+function groupSheetHtml(cls) {
+    if (!cls) return '';
+    const rows = groupFileRows(cls);
+    const box = (r) => '<div class="box">' +
+        '<div class="nm">' + esc(r.name) + '</div>' +
+        '<div class="ticks">' +
+        '<span class="t"><i></i>حاضر</span><span class="t"><i></i>غائب</span>' +
+        '<span class="t"><i></i>متأخر</span><span class="t"><i></i>مستأذن</span></div>' +
+        '<div class="nt">ملاحظات</div></div>';
+    let body = '';
+    for (let i = 0; i < rows.length; i += 2) {
+        body += '<tr><td class="c">' + box(rows[i]) + '</td>' +
+            '<td class="c">' + (rows[i + 1] ? box(rows[i + 1]) : '<div class="box is-blank"></div>') + '</td></tr>';
+    }
+    return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
+        '<title>كشف ' + esc(className(cls)) + '</title><style>' +
+        '@page{size:A4 portrait;margin:10mm}' +
+        '*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
+        'body{font-family:"Segoe UI",Tahoma,Arial,sans-serif;color:#000;margin:0;background:#fff}' +
+        'table{width:100%;border-collapse:collapse;table-layout:fixed}' +
+        'thead{display:table-header-group}' +
+        'tr{page-break-inside:avoid;break-inside:avoid}' +
+        '.hdr{padding:0 0 4mm}' +
+        '.hdr h1{font-size:14pt;margin:0 0 1.5mm;font-weight:800}' +
+        '.hdr p{font-size:10pt;margin:0;color:#000}' +
+        'td.c{width:50%;padding:1.6mm;vertical-align:top}' +
+        '.box{border:1.2pt solid #000;border-radius:2mm;padding:2.4mm 2.6mm;min-height:26mm}' +
+        '.box.is-blank{border-style:dashed;border-width:.6pt;min-height:26mm}' +
+        '.nm{font-size:12pt;font-weight:800;margin:0 0 1.6mm;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '.ticks{display:flex;flex-wrap:wrap;gap:1.5mm 3mm;font-size:9.5pt}' +
+        '.t{display:inline-flex;align-items:center;gap:1.2mm;white-space:nowrap}' +
+        '.t i{display:inline-block;width:4.2mm;height:4.2mm;border:.9pt solid #000;border-radius:.6mm}' +
+        '.nt{margin-top:2mm;padding-top:1.2mm;border-top:.6pt dotted #000;font-size:8.5pt;color:#000}' +
+        '</style></head><body>' +
+        '<div class="hdr"><h1>كشف حضور — ' + esc(className(cls)) + '</h1>' +
+        '<p>' + esc(TEACHER.name) + ' · ' + esc(TEACHER.subject) + '</p></div>' +
+        '<table><thead><tr><td colspan="2" class="rep">' + esc(className(cls)) +
+        ' · التاريخ: ............................ · الحصة: ................</td></tr></thead>' +
+        '<tbody>' + body + '</tbody></table></body></html>';
+}
+function printGroupSheet(cls) {
+    const html = groupSheetHtml(cls);
+    if (!html) return;
+    try {
+        const f = document.createElement('iframe');
+        f.setAttribute('aria-hidden', 'true');
+        f.style.cssText = 'position:fixed;left:-9999px;top:0;width:0;height:0;border:0';
+        document.body.appendChild(f);
+        const d = f.contentWindow.document;
+        d.open(); d.write(html); d.close();
+        setTimeout(function () {
+            try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { /* blocked */ }
+            setTimeout(function () { try { f.remove(); } catch (e) { /* gone */ } }, 2000);
+        }, 350);
+    } catch (e) {
+        S.err = 'مش قادر أفتح ورقة الطباعة.';
+        render();
+    }
+}
+
 function viewClasses() {
     const cls = currentClass();
     const ui = S.ui;
@@ -2417,6 +2505,8 @@ function viewClasses() {
             ? btn('أكيد، امسح', 'removeClass', { id: c.id }, 'danger', true) + btn('رجوع', 'cancelConfirm', null, 'quiet', true)
             : (canDo('sections') ? btn('تعديل', 'editClass', { id: c.id }, 'quiet', true) + btn('مين يشوف', 'openAudience', { kind: 'class', id: c.id }, 'quiet', true) : '') +
               btn('طلابه', 'openStudents', { id: c.id }, 'quiet', true) +
+              btn('نزّل ملف الطلبة', 'dlStudents', { id: c.id }, 'quiet', true) +
+              btn('نسخة للطباعة', 'printSheet', { id: c.id }, 'quiet', true) +
               (canDo('delete') ? btn('امسح', 'askRemoveClass', { id: c.id }, 'quiet', true) : '');
         return '<li class="f-row f-row-class"><div class="f-row-main"><span class="f-row-name">' + esc(className(c)) +
             (cls && c.id === cls.id ? '<span class="f-now">الحالي</span>' : '') + '</span>' +
@@ -3046,8 +3136,12 @@ function viewStudents() {
     const matchQ = (st) => arKey(st.name).indexOf(kq) >= 0 || String(st.phone || '').indexOf(q) >= 0;
     const typeFilter = String(ui.typeFilter || '');
     const matchT = (st) => !typeFilter || String(st.type || '').trim() === typeFilter;
-    const shown = (kq ? S.students.filter(matchQ) : roster).filter(matchT);
+    const shown = (kq ? S.students.filter(matchQ) : roster).filter(matchT)
+        .slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
     const typeChips = Array.from(new Set(S.students.map((st) => String(st.type || '').trim()).filter(Boolean)));
+    const groupSheetBtns = '<div class="f-stu-actions f-sheet-btns">' +
+        btn('نزّل ملف الطلبة', 'dlStudents', { id: cls.id }, 'quiet', true) +
+        btn('نسخة للطباعة', 'printSheet', { id: cls.id }, 'quiet', true) + '</div>';
     const typeBar = typeChips.length > 1
         ? '<div class="f-chips f-typebar" role="group" aria-label="نوع الطالب">' +
           '<button type="button" class="f-chip' + (!typeFilter ? ' is-on' : '') + '" data-act="pickType" data-key="">الكل</button>' +
@@ -3112,6 +3206,7 @@ function viewStudents() {
     return codePanel + banPanel + card(sec(kq ? 'نتيجة البحث' : 'طلاب ' + className(cls),
             kq ? shown.length + ' طالب' + (elsewhere ? ' · منهم ' + elsewhere + ' في أقسام تانية' : '') : studentsWord(roster.length)) +
         emptyFirst +
+        groupSheetBtns +
         '<form class="f-search" data-submit="searchStudents">' +
         '<input class="f-input" data-model="q" value="' + esc(q) + '" placeholder="دوّر على طالب بالاسم في كل الأقسام">' +
         '<button type="button" data-act="submit" class="f-btn f-btn-quiet">دوّر</button>' +
@@ -4982,6 +5077,16 @@ document.addEventListener('click', (ev) => {
         guard(async () => { await Api.removeClass(id); ui.confirmClass = ''; if (S.classId === id) S.classId = ''; await refresh(); });
         return;
     }
+    if (act === 'dlStudents') {
+        const c = S.classes.find((x) => x.id === id) || currentClass();
+        downloadGroupSheet(c);
+        return;
+    }
+    if (act === 'printSheet') {
+        const c = S.classes.find((x) => x.id === id) || currentClass();
+        printGroupSheet(c);
+        return;
+    }
     if (act === 'removeStudent') {
         if (!cls) return;
         guard(async () => { await Api.removeStudent(cls.id, id); ui.confirmStudent = ''; await refresh(); await syncBoard(cls.id); });
@@ -5855,6 +5960,7 @@ function injectStyles() {
         '.f-att-name{flex:1 1 auto;background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--f-ink);text-align:right;cursor:pointer}',
         '.f-att-cta{display:block;width:100%;margin:0 0 8px}',
         '.f-tally-e{color:var(--f-ink2)}',
+        '.f-sheet-btns{margin:0 0 10px;justify-content:flex-start;flex-wrap:wrap}',
         '.f-sheet-badge{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}',
         '.f-sheet-badge-l{display:block;font-size:10.5px;font-weight:700;color:var(--f-ink3);line-height:1.3;white-space:nowrap}',
         '.f-sheet-badge strong{font-size:22px;line-height:1.15;font-weight:800}',
