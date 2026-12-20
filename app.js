@@ -1594,7 +1594,11 @@ function waSheet() {
         '<textarea class="f-input f-textarea f-wa-text" rows="9" data-model="waText">' + esc(w.text || '') + '</textarea>' +
         '<p class="f-hint">' + (phone
             ? 'هتتبعت على رقم <bdi dir="ltr">' + esc(phone) + '</bdi>'
-            : 'مفيش رقم لولي الأمر مسجّل — واتساب هيفتح وهو يختار المحادثة') + '</p>' +
+            : 'مفيش رقم ولي أمر محفوظ للطالب ده، فواتساب هيفتح وهو يختار المحادثة بنفسه.') + '</p>' +
+        (phone ? '' :
+            '<div class="f-guardian"><span class="f-guardian-lbl">ضيف رقم ولي الأمر هنا</span>' +
+            '<input class="f-input f-guardian-in" dir="ltr" inputmode="tel" data-model="gPhoneVal" value="' + esc(S.ui.gPhoneVal || '') + '" placeholder="01012345678">' +
+            '<button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="saveGuardianWa">حفظ الرقم</button></div>') +
         '<div class="f-stu-actions">' +
         '<button type="button" class="f-btn f-btn-primary" data-act="waSend">إرسال على واتساب</button>' +
         '<button type="button" class="f-btn f-btn-quiet f-btn-inline" data-act="waCopy">انسخ النص</button>' +
@@ -1673,13 +1677,15 @@ function pushUndoGroup(date, prev, count) {
     const token = uid('u');
     S.ui.undo = { token: token, kind: 'group', date: date, prev: prev || {}, count: count || 0, name: '' };
     armUndo(token);
+    /* العملية الجماعية بتغيّر الصف كله، فشريط التراجع لازم يبقى في عينه */
+    try { if (window.scrollTo) window.scrollTo(0, 0); } catch (e) { /* مش مشكلة */ }
 }
 function undoBar() {
     const u = S.ui && S.ui.undo;
     if (!u) return '';
     let text;
     if (u.kind === 'group') text = 'تم تحضير المجموعة — ' + u.count + ' طالب';
-    else if (u.kind === 'hw') text = 'تم تسجيل «' + (u.next === 'y' ? 'واجب: عمل' : 'واجب: ما عملش') + '» — ' + u.name;
+    else if (u.kind === 'hw') text = 'تم تسجيل «' + (u.next === 'y' ? 'سلّم الواجب' : 'ما سلّمش') + '» — ' + u.name;
     else text = 'تم تسجيل «' + (MARK_LABEL[u.next] || 'مسح التسجيل') + '» — ' + u.name;
     return '<div class="f-undo" role="status">' +
         '<span>' + esc(text) + '</span>' +
@@ -1997,8 +2003,8 @@ function viewHome() {
                     '<button type="button" class="f-seg-btn is-' + k + (m === k ? ' is-on' : '') + '" data-act="mark" data-id="' + esc(st.id) + '" data-mark="' + k + '" data-date="' + esc(today) + '">' + MARK_LABEL[k] + '</button>'
                   ).join('') : '') +
                   (canHw
-                    ? '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">واجب</button>' +
-                      '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">لا</button>'
+                    ? '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">سلّم الواجب</button>' +
+                      '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(today) + '">ما سلّمش</button>'
                     : (hwv ? '<span class="f-pill is-' + (hwv === 'y' ? 'p' : 'a') + '">واجب: ' + (hwv === 'y' ? 'عمل' : 'لا') + '</span>' : '')) +
                   (canAtt ? noteBtn : (hasNote ? '<button type="button" class="f-seg-btn is-note has-note" data-act="noteShow" data-id="' + esc(st.id) + '">ملاحظة</button>' : '')) +
                   '</span>'
@@ -2660,7 +2666,7 @@ function studentCardPanel(st, cls) {
     /* سطر واحد يلخّص كل حاجة */
     const bits = [];
     if (att.marked) bits.push('غايب ' + att.absent + ' من ' + att.marked + ' حصة');
-    if (hwt.n) bits.push('واجب ما اتعملش ' + hwt.n + ' مرة');
+    if (hwt.n) bits.push('ما سلّمش الواجب ' + hwt.n + ' مرة');
     if (avg !== null) bits.push('متوسطه ' + avg + '٪');
     if (place > 0) bits.push('ترتيبه ' + place + ' من ' + board.length);
     const summary = bits.length ? bits.join(' · ') : 'لسه مفيش حاجة متسجلة عنه.';
@@ -2677,20 +2683,34 @@ function studentCardPanel(st, cls) {
             btn('رجوع', 'closeStudent', null, 'quiet', true) + '</div>' +
         '<p class="f-sum">' + esc(summary) + '</p>' +
         '<div class="f-stats">' +
-            stat('الحضور', att.marked ? att.rate + '٪' : '—', att.marked + ' حصة', att.marked && att.rate < 75 ? 'bad' : 'good') +
+            stat('الحضور', att.marked ? att.rate + '٪' : '—',
+                (att.present + att.late) + ' من ' + Math.max(0, att.marked - att.excused) + ' حصة',
+                att.marked && att.rate < 75 ? 'bad' : 'good') +
             stat('غياب', String(att.absent), att.late ? 'وتأخير ' + att.late : 'من ' + att.marked) +
-            stat('الواجب', hwt.total ? hwt.y + '/' + hwt.total : '—', hwt.n ? 'ما عملش ' + hwt.n : 'منظم') +
+            stat('الواجب', hwt.total ? hwt.y + '/' + hwt.total : '—', hwt.n ? 'ما سلّمش ' + hwt.n : 'كل الواجب') +
             stat('المتوسط', avg === null ? '—' : avg + '٪', mine.length + ' تقييم') +
         '</div>' +
         '<p class="f-hint">واجب النهاردة: ' + (hwToday === 'y' ? 'عمله' : hwToday === 'n' ? 'ما عملوش' : 'لسه ما اتسجلش') + '</p>' +
+        '<div class="f-guardian">' +
+        (S.ui.gPhoneEdit === st.id
+            ? '<span class="f-guardian-lbl">رقم ولي الأمر</span>' +
+              '<input class="f-input f-guardian-in" dir="ltr" inputmode="tel" data-model="gPhoneVal" value="' + esc(S.ui.gPhoneVal || st.phone || '') + '" placeholder="01012345678">' +
+              btn('حفظ الرقم', 'saveGuardian', { id: st.id }, 'primary', true) + btn('إلغاء', 'cancelGuardian', null, 'quiet', true)
+            : '<span class="f-guardian-lbl">ولي الأمر: ' + (st.phone ? telLink(st.phone) : 'مافيش رقم محفوظ') + '</span>' +
+              (canEdit ? btn(st.phone ? 'عدّل الرقم' : 'ضيف رقم ولي الأمر', 'editGuardian', { id: st.id }, st.phone ? 'quiet' : 'primary', true) : '')) +
+        '</div>' +
         '<p class="f-report-line">' + (function () {
             const last = lastReportOf(st);
             if (!last) return 'لسه مابعتش تقرير لولي أمره.';
             const days = Math.floor((Date.now() - new Date(last.at).getTime()) / 86400000);
             const late = days >= 30;
-            return 'آخر تقرير اتبعت: ' + esc(whenShort(last.at)) + (last.to ? ' لرقم <bdi dir="ltr">' + esc(last.to) + '</bdi>' : '') +
+            const head = last.kind === 'sent' ? 'آخر تقرير اتبعت: ' : 'آخر مرة فتحت تقريره للإرسال: ';
+            return head + esc(whenShort(last.at)) + (last.to ? ' لرقم <bdi dir="ltr">' + esc(last.to) + '</bdi>' : '') +
                 (late ? ' — فات أكتر من شهر، ابعتله تقرير جديد.' : '');
         })() + '</p>' +
+        (lastReportOf(st) && lastReportOf(st).kind !== 'sent' && canEdit
+            ? '<div class="f-stu-actions">' + btn('علّم إن التقرير اتبعت', 'markReportSent', { id: st.id }, 'quiet', true) + '</div>'
+            : '') +
         (miss.length
             ? '<div class="f-sec"><h2 class="f-sec-title">اللي فاته</h2></div><ul class="f-list">' + miss.map((x) =>
                 '<li class="f-row"><span class="f-row-name">' + esc(fmtIso(x.date)) + '</span>' +
@@ -2890,8 +2910,9 @@ function viewAttendance() {
     roster.forEach((st) => { marks[st.id] = (st.attendance || {})[date] || ''; });
     const marked = roster.filter((st) => marks[st.id]).length;
     const left = roster.length - marked;
+    /* العدّادات بتحسب اللي اتسجل فعلاً، مش الافتراضي */
     const counts = { p: 0, a: 0, l: 0, e: 0 };
-    roster.forEach((st) => { const k = marks[st.id] || 'p'; counts[k] = (counts[k] || 0) + 1; });
+    roster.forEach((st) => { const k = marks[st.id]; if (k) counts[k] = (counts[k] || 0) + 1; });
     const canAtt = canDo('attendance');
     const canHw = canDo('homework');
     const no = lessonNo(cls, date);
@@ -2918,7 +2939,7 @@ function viewAttendance() {
         return true;
     });
     const filterBar = roster.length ? '<div class="f-chips f-att-filter" role="group" aria-label="فلتر الحضور">' +
-        [['', 'الكل'], ['left', 'لسه ما اتسجلوش'], ['a', 'الغائبين'], ['l', 'المتأخرين'], ['e', 'المستأذنين']].map(([k, label]) =>
+        [['', 'الكل'], ['left', 'مش متسجل'], ['a', 'غائب'], ['l', 'متأخر'], ['e', 'مستأذن']].map(([k, label]) =>
             '<button type="button" class="f-chip' + (afilter === k ? ' is-on' : '') + '" data-act="attFilter" data-key="' + k + '">' + esc(label) + '</button>').join('') +
         '</div>' : '';
     const searchBar = roster.length > 20
@@ -2941,8 +2962,8 @@ function viewAttendance() {
                   esc(MARK_LABEL[eff]) + '<span class="f-mark-chev" aria-hidden="true">‹</span></button>'
                 : '<span class="f-pill is-' + (m || 'none') + '">' + (m ? MARK_LABEL[m] : 'مش مسجّل') + '</span>') +
             (canHw
-                ? '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">واجب</button>' +
-                  '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">لا</button>'
+                ? '<button type="button" class="f-seg-btn is-y' + (hwv === 'y' ? ' is-on' : '') + '" data-act="hw" data-hw="y" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">سلّم الواجب</button>' +
+                  '<button type="button" class="f-seg-btn is-n' + (hwv === 'n' ? ' is-on' : '') + '" data-act="hw" data-hw="n" data-id="' + esc(st.id) + '" data-date="' + esc(date) + '">ما سلّمش</button>'
                 : (hwv ? '<span class="f-pill is-' + (hwv === 'y' ? 'p' : 'a') + '">واجب: ' + (hwv === 'y' ? 'عمل' : 'لا') + '</span>' : '')) +
             '</span></li>';
     }).join('') + '</ul>'
@@ -2959,22 +2980,25 @@ function viewAttendance() {
             ? '<button type="button" class="f-btn f-btn-primary f-att-cta" data-act="markAllPresent">تحضير المجموعة — الكل حاضر</button>' +
               '<p class="f-hint">اللي لسه متسجلوش باينين «حاضر». دوس الزرار ده يتسجلوا كلهم مرة واحدة، وبعدها غيّر اللي غايب أو متأخر بالضغط على حالته.</p>'
             : '') +
-        (prevBtn ? '<div class="f-prev-row">' + prevBtn + '<span class="f-hint">بينسخ حالات الحصة اللي قبلها، وبعدها غيّر الاستثناءات.</span></div>' : '') +
+        (prevBtn ? '<div class="f-prev-row">' + prevBtn + '<span class="f-hint">بينسخ الحضور بس من حصة ' + esc(shortDate(prev ? prev.date : '')) + '، ويستبدل تسجيل النهاردة. الواجب مش بيتنسخ.</span></div>' : '') +
         (canAtt ? '<p class="f-hint f-att-hint">دوس على حالة الطالب تنقّل بين: حاضر ← غائب ← متأخر ← مستأذن</p>' : '') +
         searchBar +
         filterBar +
-        '<p class="f-tally"><span class="f-tally-p">حاضر <bdi>' + counts.p + '</bdi></span>' +
-        '<span class="f-tally-a">غائب <bdi>' + counts.a + '</bdi></span>' +
-        '<span class="f-tally-l">متأخر <bdi>' + counts.l + '</bdi></span>' +
-        (counts.e ? '<span class="f-tally-e">مستأذن <bdi>' + counts.e + '</bdi></span>' : '') +
-        '<span>مسجّل <bdi>' + marked + '</bdi> من <bdi>' + roster.length + '</bdi></span></p>' +
+        '<p class="f-tally">' +
+        '<span class="f-tally-m">اتسجل <bdi>' + marked + '</bdi> من <bdi>' + roster.length + '</bdi></span>' +
+        (marked
+            ? '<span class="f-tally-p">حاضر <bdi>' + counts.p + '</bdi></span>' +
+              '<span class="f-tally-a">غائب <bdi>' + counts.a + '</bdi></span>' +
+              '<span class="f-tally-l">متأخر <bdi>' + counts.l + '</bdi></span>' +
+              (counts.e ? '<span class="f-tally-e">مستأذن <bdi>' + counts.e + '</bdi></span>' : '')
+            : '') +
+        '</p>' +
         rows +
         '<div class="f-day-row">' +
-        '<div class="f-day-date"><span>التاريخ:</span> <strong>' + esc(longDateFull(dd)) + '</strong></div>' +
         (S.ui.datePick
-            ? '<label class="f-day-date"><span>غيّره:</span>' +
+            ? '<label class="f-day-date"><span>التاريخ:</span>' +
               '<input class="f-input" type="date" dir="ltr" data-model="date" value="' + esc(date) + '"></label>'
-            : btn('تغيير التاريخ', 'showDatePick', null, 'quiet', true)) +
+            : btn('غيّر التاريخ', 'showDatePick', null, 'quiet', true)) +
         '</div>' +
         '<details class="f-more"><summary>خيارات اليوم</summary>' +
         '<p class="f-hint">مسح تسجيل اليوم بيشيل حضور كل طلاب المجموعة في اليوم ده، والتراجع بيرجّعه في ٦ ثواني.</p>' +
@@ -3167,14 +3191,16 @@ function viewFiles() {
 
     const rows = list.length ? '<ul class="f-list">' + list.map((m) => {
         const del = !canDo('delete') ? '' : ui.confirmFile === m.id
-            ? btn('أكيد', 'removeFile', { id: m.id }, 'danger', true) + btn('رجوع', 'cancelConfirm', null, 'quiet', true)
-            : btn('امسح', 'askRemoveFile', { id: m.id }, 'quiet', true);
+            ? '<span class="f-file-confirm">هتمسح «' + esc(m.title) + '» من ملفات القسم؟</span>' +
+              btn('أكيد، امسح', 'removeFile', { id: m.id }, 'danger', true) + btn('رجوع', 'cancelConfirm', null, 'quiet', true)
+            : btn('امسح', 'askRemoveFile', { id: m.id }, 'danger', true);
         const kk = m.kind || linkKind(m.url);
         return '<li class="f-file"><span class="f-file-icon">' + esc(linkIcon(kk)) + '</span>' +
             '<span class="f-row-main"><span class="f-row-name">' + esc(m.title) + '</span>' +
             '<span class="f-row-sub">' + esc(kk) + (isTeacher ? ' · يشوفه: ' + esc(audienceLabel(m.audience, rosterOf(cls.id))) : '') + '</span></span>' +
             fileButton(m) +
-            (isTeacher ? '<span class="f-row-actions">' + btn('مين يشوف', 'openAudience', { kind: 'file', id: m.id }, 'quiet', true) + del + '</span>' : '') + '</li>';
+            (isTeacher ? '<span class="f-row-actions">' + btn('مين يشوف', 'openAudience', { kind: 'file', id: m.id }, 'quiet', true) + '</span>' : '') +
+            (del ? '<span class="f-row-danger">' + del + '</span>' : '') + '</li>';
     }).join('') + '</ul>' : empty(isTeacher ? 'مافيش ملفات لسه. ضيف أول واحد من تحت.' : 'المدرس لسه ماضافش ملفات للمجموعة دي.');
 
     const canWriteFiles = canDo('files');
@@ -3230,7 +3256,8 @@ function viewFiles() {
 
     const hasCloudFiles = list.some((m) => m.publicId);
     return (isTeacher ? '' : '') +
-        card(sec('ملفات ' + deptLabel(cls), list.length ? list.length + ' ملف · لكل قسم ملفاته' : 'لكل قسم ملفاته') + rows +
+        card(sec('ملفات ' + deptLabel(cls), list.length ? list.length + ' ملف' : '') +
+            '<p class="f-hint">دي ملفات القسم ده بس. أي قسم تاني ليه ملفاته لوحده.</p>' + rows +
             (hasCloudFiles && canDo('delete')
                 ? '<p class="f-hint">لو مسحت ملف مرفوع، بيتشال من التطبيق ومن قايمة المجموعة، والملف نفسه بيفضل محفوظ في مكانه على النت لحد ما تمسحه من هناك.</p>'
                 : '')) +
@@ -3352,7 +3379,9 @@ function viewReport() {
     const sk = student.skills || {};
 
     const picker = '<div class="f-chips" role="group" aria-label="اختيار الطالب">' + roster.map((st) =>
-        '<button type="button" class="f-chip' + (st.id === student.id ? ' is-on' : '') + '" data-act="pickReportStudent" data-id="' + esc(st.id) + '">' + esc(st.name) + '</button>'
+        '<button type="button" class="f-chip f-chip-two' + (st.id === student.id ? ' is-on' : '') + '" data-act="pickReportStudent" data-id="' + esc(st.id) + '">' +
+        '<bdi>' + esc(st.name) + '</bdi>' +
+        '<small>' + esc(st.phone ? normalizePhone(st.phone) : 'كود ' + String(st.entry || st.id).slice(-4)) + '</small></button>'
     ).join('') + '</div>';
 
     return '<div class="f-print-head"><h1>' + esc(TEACHER.name) + '</h1>' +
@@ -3360,8 +3389,9 @@ function viewReport() {
         card(sec('اختار الطالب', studentsWord(roster.length)) + picker, 'f-print-hide') +
         card('<div class="f-sheet-head"><div><span class="f-sheet-kicker">تقرير ولي الأمر · ' + esc(TEACHER.name) + '</span>' +
             '<h2 class="f-sheet-name">' + esc(student.name) + '</h2>' +
-            '<span class="f-sheet-sub">' + esc(cls.name) + ' · ' + esc(cls.subject) + '</span></div>' +
-            '<div class="f-sheet-badge">' + (avg === null ? '—' : avg + '٪') + '</div></div>' +
+            '<span class="f-sheet-sub">' + esc(cls.name) + ' · ' + esc(cls.subject) +
+            (student.phone ? ' · ولي الأمر <bdi dir="ltr">' + esc(normalizePhone(student.phone)) + '</bdi>' : '') + '</span></div>' +
+            '<div class="f-sheet-badge" aria-label="' + (avg === null ? 'مفيش متوسط لسه' : 'متوسط الدرجات ' + avg + ' بالمئة') + '">' + (avg === null ? '—' : avg + '٪') + '</div></div>' +
             '<div class="f-sheet-grid">' +
             '<div><span>الحضور</span><strong>' + att.rate + '٪</strong></div>' +
             '<div><span>أيام مسجّلة</span><strong>' + att.marked + '</strong></div>' +
@@ -3981,12 +4011,50 @@ document.addEventListener('click', (ev) => {
         S.ui.waPreview = null;
         S.ui.waText = null;
         S.ui.acctMsg = '';
-        S.ui.exportMsg = 'اتفتح واتساب بالرسالة، واتسجل إنك بعت تقرير ' + w.name + '.';
+        S.ui.exportMsg = 'اتفتح واتساب بالرسالة — ابعت من هناك. اتسجل إنك فتحت تقرير ' + w.name + ' للإرسال.';
         guard(async () => {
-            await Api.addReport(w.cid, w.sid, { at: new Date().toISOString(), to: w.phone || '', kind: 'report' });
+            await Api.addReport(w.cid, w.sid, { at: new Date().toISOString(), to: w.phone || '', kind: 'opened' });
             await refresh();
         });
         render();
+        return;
+    }
+    if (act === 'editGuardian') {
+        const st = S.students.find((x) => x.id === id);
+        S.ui.gPhoneEdit = id;
+        S.ui.gPhoneVal = st ? String(st.phone || '') : '';
+        render();
+        return;
+    }
+    if (act === 'cancelGuardian') { S.ui.gPhoneEdit = ''; S.ui.gPhoneVal = ''; render(); return; }
+    if (act === 'saveGuardian' || act === 'saveGuardianWa') {
+        const st = S.students.find((x) => x.id === id || (S.ui.waPreview && x.id === S.ui.waPreview.sid));
+        if (!st) return;
+        const val = String(S.ui.gPhoneVal || '').trim();
+        const owner = st.classId || (cls ? cls.id : '');
+        guard(async () => {
+            await Api.updateStudent(owner, st.id, { phone: val });
+            S.ui.gPhoneEdit = '';
+            if (S.ui.waPreview && S.ui.waPreview.sid === st.id) {
+                S.ui.waPreview.phone = normalizePhone(val);
+                S.ui.waPreview.text = waReportText(Object.assign({}, st, { phone: val }), cls);
+            }
+            S.ui.exportMsg = 'رقم ولي الأمر اتحفظ.';
+            await refresh();
+            render();
+        });
+        return;
+    }
+    if (act === 'markReportSent') {
+        const st = S.students.find((x) => x.id === id);
+        if (!st) return;
+        const last = lastReportOf(st);
+        guard(async () => {
+            await Api.addReport(st.classId || (cls ? cls.id : ''), st.id, { at: (last && last.at) || new Date().toISOString(), to: (last && last.to) || normalizePhone(st.phone), kind: 'sent' });
+            S.ui.exportMsg = 'اتعلّم إن تقرير ' + st.name + ' اتبعت.';
+            await refresh();
+            render();
+        });
         return;
     }
     if (act === 'attFilter') { S.ui.attFilter = el.getAttribute('data-key') || ''; render(); return; }
@@ -4739,6 +4807,14 @@ document.addEventListener('input', (ev) => {
         S.ui.tplVals[el.getAttribute('data-slot') || ''] = el.value;
         return;
     }
+    /* لو كتب أرقام عربية-هندية في خانة رقم، بتتحول للاتينية على طول */
+    const NUM_FIELDS = ['stuPhone', 'stuSPhone', 'gPhoneVal', 'pEmail', 'phone', 'linkUrl'];
+    if (NUM_FIELDS.indexOf(model) >= 0) {
+        const west = String(el.value || '').replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+        if (west !== el.value) { el.value = west; }
+        S.ui[model] = west;
+        return;
+    }
     S.ui[model] = el.value;
     /* لو هو كتب اسم الملف بنفسه، ما نغيّروش لوحده بعد كده */
     if (model === 'fileTitle') S.ui.fileTitleAuto = false;
@@ -5181,7 +5257,7 @@ function injectStyles() {
     const el = document.createElement('style');
     el.id = 'f-extra-css';
     el.textContent = [
-        ':root{--f-bg:#F6F7F8;--f-card:#FFFFFF;--f-line:#E3E6EA;--f-ink:#1B1F23;--f-ink2:#5B6470;--f-ink3:#7A828E;--f-blue:#0F766E;--f-blue-dark:#0B5D56;--f-blue-soft:#E6F2F1;--f-green:#1E7A46;--f-green-soft:#E7F4EC;--f-red:#B3261E;--f-red-soft:#FBE9E7;--f-amber:#9A5B00;--f-amber-soft:#FDF1DC}',
+        ':root{--f-bg:#F6F7F8;--f-card:#FFFFFF;--f-line:#E3E6EA;--f-ink:#1B1F23;--f-ink2:#4E5763;--f-ink3:#667085;--f-blue:#0F766E;--f-blue-dark:#0B5D56;--f-blue-soft:#E6F2F1;--f-green:#1E7A46;--f-green-soft:#E7F4EC;--f-red:#B3261E;--f-red-soft:#FBE9E7;--f-amber:#9A5B00;--f-amber-soft:#FDF1DC}',
         '.f-brand{display:inline-flex;align-items:center;gap:9px;line-height:1;min-width:0}',
         '.f-brand-name{font-size:19px;font-weight:800;letter-spacing:-.02em;color:var(--f-ink)}',
         '.f-brand-sep{flex:0 0 auto;width:1px;height:17px;background:linear-gradient(180deg,rgba(26,25,23,0),rgba(26,25,23,.34),rgba(26,25,23,0))}',
@@ -5403,7 +5479,7 @@ function injectStyles() {
         '.f-stu-actions .f-btn-sm{min-height:32px;padding:4px 10px;font-size:12px}',
         '.f-card{box-shadow:0 1px 3px rgba(26,25,23,.06),0 8px 22px -16px rgba(26,25,23,.20)}',
         '.f-row{border-bottom-color:#efe8da}',
-        '.f-btn-quiet{background:#f4efe4;border-color:#e6ddcc;color:var(--f-ink2)}',
+        '.f-btn-quiet{background:#F1F3F5;border-color:var(--f-line);color:var(--f-ink)}',
         '.f-seg-btn{border-color:#e6ddcc;background:#FFFFFF}',
         '.f-input,.f-field input,.f-field select{background:#FFFFFF}',
         '.f-empty{font-size:13.5px;color:var(--f-ink3);background:#F6F7F8;border:1px dashed var(--f-line);border-radius:12px;padding:14px;text-align:center}',
@@ -5418,8 +5494,19 @@ function injectStyles() {
         '.f-typebar{margin:0 0 10px}',
         '.f-errbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}',
         '.f-errbar-btn{flex:0 0 auto;font:inherit;font-size:12.5px;font-weight:700;color:var(--f-red);background:#fff;border:1px solid #f6c9c9;border-radius:9px;padding:6px 12px;cursor:pointer}',
-        '.f-att-filter{margin:0 0 8px;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px}',
-        '.f-att-filter .f-chip{flex:0 0 auto}',
+        '.f-row-danger{display:block;margin:4px 0 0;text-align:left}',
+        '.f-row-name{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '.f-att-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '.f-chip-two bdi{display:block;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '.f-guardian{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px;padding:8px 12px;border-radius:11px;background:#fff;border:1px solid var(--f-line)}',
+        '.f-guardian-lbl{font-size:12.5px;color:var(--f-ink2)}',
+        '.f-guardian-in{flex:1 1 140px;min-height:40px}',
+        '.f-chip-two{display:inline-flex;flex-direction:column;align-items:center;gap:1px;line-height:1.25}',
+        '.f-chip-two small{font-size:10.5px;color:var(--f-ink3);direction:ltr}',
+        '.f-file-confirm{display:block;margin:4px 0;font-size:12px;color:var(--f-red)}',
+        '.f-att-filter{margin:0 0 8px;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding:2px 2px 6px}',
+        '.f-att-filter{gap:4px}',
+        '.f-att-filter .f-chip{flex:0 0 auto;min-height:36px;font-size:11.5px;padding:0 9px}',
         '.f-prev-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 8px}',
         '.f-prev-row .f-hint{margin:0;flex:1 1 180px}',
         '.f-report-line{margin:0 0 10px;padding:8px 12px;border-radius:11px;background:#fff;border:1px solid var(--f-line);font-size:12.5px;color:var(--f-ink2)}',
