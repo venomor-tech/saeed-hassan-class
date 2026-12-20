@@ -2930,7 +2930,6 @@ function classForm(editing) {
         '<span class="f-hint">دوس على اليوم أو الأيام اللي المجموعة بتجتمع فيها. ينفع أكتر من يوم.</span></div>' +
         '<label class="f-field"><span class="f-field-label">ميعاد المجموعة</span>' +
         '<input class="f-input" type="time" dir="ltr" data-model="clsTime" value="' + esc(ui.clsTime || '') + '"></label>' +
-        extraBlock +
         '</fieldset>') +
         '<fieldset class="f-fblock acc-2"><legend class="f-fblock-t">زيادات (اختياري)</legend>' +
         '<label class="f-field"><span class="f-field-label">مكان الامتحان (اختياري)</span>' +
@@ -2945,7 +2944,7 @@ function classForm(editing) {
         '</fieldset>' +
         ((!editing && !inDept) ? '' :
             '<div class="f-stu-actions">' +
-            '<button type="button" data-act="submit" class="f-btn f-btn-primary">' + (editing ? 'حفظ التعديلات' : 'أضف المجموعة') + '</button>' +
+            '<button type="button" data-act="submit" class="f-btn f-btn-primary' + (inDept ? ' f-btn-wide' : '') + '">' + (editing ? 'حفظ التعديلات' : 'أضف المجموعة') + '</button>' +
             (editing ? btn('إلغاء', 'cancelEditClass', null, 'quiet') : btn('إلغاء', 'closeGroupForm', null, 'quiet')) +
             '</div>') +
         '</form>');
