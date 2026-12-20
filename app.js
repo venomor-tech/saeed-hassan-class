@@ -4811,8 +4811,16 @@ async function syncBoard(classId) {
 }
 
 function setRoute() {
-    if (S.ui && S.ui.exportMsg) S.ui.exportMsg = '';
-    if (S.ui) { S.ui.homeMsg = false; }
+    if (S.ui) {
+        /* أي نافذة أو دايلوج مفتوح بيتقفل أول ما تتنقل لشاشة تانية */
+        S.ui.exportMsg = '';
+        S.ui.homeMsg = false;
+        S.ui.noteFor = ''; S.ui.noteOpen = ''; S.ui.noteText = '';
+        S.ui.confirmClass = ''; S.ui.confirmStudent = ''; S.ui.confirmAssistant = '';
+        S.ui.confirmClear = false; S.ui.resetWord = ''; S.ui.resetWordErr = false;
+        S.ui.confirmFile = ''; S.ui.confirmBan = ''; S.ui.confirmRotate = ''; S.ui.confirmAssessment = ''; S.ui.confirmDay = '';
+        S.ui.parentLink = ''; S.ui.parentLinkFor = '';
+    }
     S.route = (location.hash || '#/').slice(1) || '/';
     S.err = '';
 }
@@ -6742,7 +6750,7 @@ function injectStyles() {
         '.f-home-count strong{font-size:20px}',
         '.f-home-count span{font-size:11.5px}',
         '.f-home-count-more{font-size:10px}',
-        '@media(max-width:560px){.f-home-counts{grid-template-columns:repeat(2,1fr)}}',
+        '@media(max-width:560px){.f-home-counts{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.f-home-count{padding:9px 4px}.f-home-count strong{font-size:18px}.f-home-count span{font-size:11px}.f-home-count-more{font-size:9.5px}}',
         '.f-tally-btn{font:inherit;font-size:12px;font-weight:700;border:0;background:none;padding:3px 8px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:32px}',
         /* العدادات: الأربعة في سطر واحد نضيف على الموبايل، والمجموع فوقهم لوحده */
         '@media(max-width:560px){.f-tally{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;align-items:center}'
