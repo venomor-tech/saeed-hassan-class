@@ -1309,12 +1309,20 @@ const S = {
 };
 
 function savePrefs() {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ classId: S.classId, studentId: S.studentId, nudgeOff: S.nudgeOff === true, welcomedStudent: S.welcomedStudent === true, welcomedParent: S.welcomedParent === true })); } catch (e) { /* ignore */ }
+    try {
+        const cur = currentClass();
+        localStorage.setItem(PREFS_KEY, JSON.stringify({
+            classId: S.classId, studentId: S.studentId,
+            dept: cur ? deptKeyOf(cur) : (S.prefDept || ''),
+            nudgeOff: S.nudgeOff === true, welcomedStudent: S.welcomedStudent === true, welcomedParent: S.welcomedParent === true
+        }));
+    } catch (e) { /* ignore */ }
 }
 function loadPrefs() {
     try {
         const p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
         S.classId = p.classId || '';
+        S.prefDept = p.dept || '';
         S.studentId = p.studentId || '';
         S.nudgeOff = p.nudgeOff === true;
         S.welcomedStudent = p.welcomedStudent === true;
@@ -2255,7 +2263,16 @@ function viewHome() {
             (canGrades ? '<span class="f-home-sep">' + btn('درجات المجموعة', 'homeGrade', { id: st.id }, 'quiet', true) + '</span>' : '') +
             '</div></li>';
     }).join('') + '</ul>' : card(empty('مفيش طلاب في المجموعة دي لسه. ضيفهم من صفحة «الطلاب».') +
-        '<a class="f-btn f-btn-primary f-btn-inline" href="#/students">ضيف طالب</a>');
+        '<a class="f-btn f-btn-primary f-btn-inline" href="#/students">ضيف طالب</a>' +
+        (() => {
+            const elsewhere = depts().filter((d) => d.key !== deptKeyOf(cls))
+                .map((d) => ({ d: d, g: d.groups.find((g) => rosterOf(g.id).length) }))
+                .filter((x) => x.g)[0];
+            if (!elsewhere) return '';
+            return '<p class="f-home-elsewhere">عندك طلاب في ' +
+                '<button type="button" class="f-linkbtn" data-act="pickClass" data-id="' + esc(elsewhere.g.id) + '">' +
+                esc(elsewhere.d.year + ' · ' + elsewhere.d.type) + '</button></p>';
+        })());
 
     const noteStu = (S.ui.noteOpen || S.ui.noteFor) ? S.students.find((x) => x.id === (S.ui.noteOpen || S.ui.noteFor)) : null;
     const noteCard = !noteStu ? '' : card(sec('ملاحظة ' + noteStu.name, 'بينك وبين نفسك، مش بتظهر في الصف') +
@@ -4767,7 +4784,13 @@ async function refresh() {
     S.students = data.students || [];
     S.materials = data.materials || [];
     S.boards = data.boards || {};
-    if (!S.classes.some((c) => c.id === S.classId)) S.classId = S.classes[0] ? S.classes[0].id : '';
+    /* بنفتح على آخر قسم/مجموعة اتفتحوا على الجهاز ده، ولو مفيش (جهاز جديد) زي الأول */
+    const realClasses = classList();
+    if (!realClasses.some((c) => c.id === S.classId)) {
+        const byDept = S.prefDept ? realClasses.find((c) => deptKeyOf(c) === S.prefDept) : null;
+        S.classId = byDept ? byDept.id : (realClasses[0] ? realClasses[0].id : '');
+    }
+    if (S.classId) savePrefs();
     /* القوايم والرسايل بتتنزّل مع بعض في نفس الوقت بدل ما تستنى بعضها */
     const side = [];
     if (S.user && S.user.role === 'teacher') side.push(refreshAssistants(), refreshTypes(), refreshYears());
@@ -5194,7 +5217,7 @@ document.addEventListener('click', (ev) => {
     if (act === 'logBack') { ui.logStudent = ''; render(); return; }
     if (act === 'logDay') { ui.date = id; S.route = '/attendance'; location.hash = '#/attendance'; render(); return; }
     if (act === 'toggleDept') { openDept = openDept === id ? null : id; render(); return; }
-    if (act === 'pickClass') { openDept = null; S.classId = id; S.ui.date = ''; savePrefs(); render(); return; }
+    if (act === 'pickClass') { openDept = null; S.classId = id; S.prefDept = ''; S.ui.date = ''; savePrefs(); render(); return; }
     if (act === 'openStudents') { S.classId = id; savePrefs(); S.route = '/students'; location.hash = '#/students'; render(); return; }
     if (act === 'toggleAddStudent') { ui.addStudentOpen = !ui.addStudentOpen; ui.editStudentId = ''; render(); return; }
     if (act === 'openAttendance') { S.classId = id; S.ui.date = ''; savePrefs(); S.route = '/attendance'; location.hash = '#/attendance'; render(); return; }
@@ -6545,6 +6568,8 @@ function injectStyles() {
         '.f-skill-pct.is-none{font-size:11.5px;color:var(--f-ink3)}',
         '.f-row-del{display:inline-flex;margin-inline-start:auto;padding-inline-start:8px;border-inline-start:1px solid var(--f-line)}',
         '.f-home-sep{display:inline-flex;margin-inline-start:4px;padding-inline-start:6px;border-inline-start:1px solid var(--f-line)}',
+        '.f-app .f-home-elsewhere{display:block;margin:18px 0 0;padding:12px 0 0;border-top:1px solid var(--f-line);font-size:13px;color:var(--f-ink3);line-height:1.9}',
+        '.f-home-elsewhere .f-linkbtn{font-size:13px;font-weight:700}',
         '@media(max-width:560px){.f-home-row{padding:6px 8px}.f-home-acts{gap:4px}.f-home-acts .f-seg-btn{padding:4px 7px;font-size:11.5px}.f-home-name{min-width:0}}',
         '.f-stat{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:0}',
         '.f-stat-label,.f-stat-note{white-space:normal}',
