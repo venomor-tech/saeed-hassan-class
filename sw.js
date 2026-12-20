@@ -1,6 +1,6 @@
 /* تقيمي — عامل الخدمة: التطبيق بيفتح ويشتغل من غير نت.
    أي نسخة جديدة لازم تغيّر BUILD تحت، عشان المتصفح يشيل الكاش القديم ويجيب الجديد. */
-const BUILD = 'taqimi-2026-12-20-41';
+const BUILD = 'taqimi-2026-12-20-42';
 const CORE = ['./', './index.html', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = [
     'https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js',
@@ -38,8 +38,10 @@ self.addEventListener('fetch', (event) => {
     if (req.mode === 'navigate') { event.respondWith(navFirst(req)); return; }
     /* ملف التطبيق نفسه بيتجاب من الشبكة الأول كل مرة، عشان أي تعديل يوصل على طول
        ومن غير ما حد يفضل على نسخة قديمة — ولو مفيش نت بيخدم من المحفوظ */
+    /* ملف التطبيق والصفحة: المحفوظ الأول (فتح فوري) والتحديث في الخلفية.
+       أي نسخة جديدة بتوصل من الـinstall بتاع عامل الخدمة نفسه، مش باستنى الشبكة كل فتحة. */
     if (url.origin === self.location.origin && /\/(app\.js|index\.html)$/.test(url.pathname)) {
-        event.respondWith(freshFirst(req));
+        event.respondWith(cacheFirst(req));
         return;
     }
     if (url.origin === self.location.origin) { event.respondWith(cacheFirst(req)); return; }
@@ -53,6 +55,12 @@ function timeout(ms) {
 /* الصفحة نفسها: الشبكة الأول (عشان أي نسخة جديدة تبان)، ولو مفيش نت نخدمها من الكاش */
 async function navFirst(req) {
     const cache = await caches.open(BUILD);
+    const hit0 = (await cache.match(req)) || (await cache.match('./index.html')) || (await cache.match('./'));
+    if (hit0) {
+        /* عندنا نسخة محفوظة: بنخدمها على طول، وبنحدّثها في الخلفية */
+        try { fetch(req).then((r) => { if (r && r.ok) cache.put('./index.html', r.clone()); }).catch(() => {}); } catch (e) { /* ignore */ }
+        return hit0;
+    }
     try {
         const fresh = await Promise.race([fetch(req), timeout(3500)]);
         if (fresh && fresh.ok) {
