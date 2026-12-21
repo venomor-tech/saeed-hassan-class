@@ -1,6 +1,6 @@
 /* تقيمي — عامل الخدمة: التطبيق بيفتح ويشتغل من غير نت.
    أي نسخة جديدة لازم تغيّر BUILD تحت، عشان المتصفح يشيل الكاش القديم ويجيب الجديد. */
-const BUILD = 'taqimi-2026-12-20-63';
+const BUILD = 'taqimi-2026-12-20-64';
 const CORE = ['./', './index.html', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = [
     'https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js',
