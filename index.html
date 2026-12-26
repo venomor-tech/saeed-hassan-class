@@ -412,6 +412,13 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', function () {
     if (reloadedOnce) return;
     if (!hadCtl) { hadCtl = true; return; }
+    /* فيه كلام مكتوب في فورم ولسه متحفظش؟ منعملش ريفريش: بنسيب شريط «حدّث» هو اللي يسأل */
+    if (typeof window.__formDirty === 'function' && window.__formDirty()) {
+      setTimeout(function () {
+        if (!window.__swNewBuild && typeof window.onSwNew === 'function') window.onSwNew('1');
+      }, 1200);
+      return;
+    }
     reloadedOnce = true;
     try { window.location.reload(); } catch (e) {}
   });
