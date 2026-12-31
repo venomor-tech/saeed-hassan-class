@@ -1,6 +1,6 @@
 /* تقيمي — عامل الخدمة: التطبيق بيفتح ويشتغل من غير نت.
    أي نسخة جديدة لازم تغيّر BUILD تحت، عشان المتصفح يشيل الكاش القديم ويجيب الجديد. */
-const BUILD = 'taqimi-2026-12-30-112';
+const BUILD = 'taqimi-2026-12-30-113';
 const CORE = ['./', './index.html', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = [
     'https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js',
@@ -10,6 +10,8 @@ const CDN = [
 /* كل اللي بيروح للسيرفر (فايرستور والدخول) مايتخزنش ولا يتلعب فيه */
 const NEVER = /(^|\.)(firestore|identitytoolkit|securetoken|firebaseinstallations)\.googleapis\.com$/;
 
+/* التثبيت: بنحفظ النسخة الجديدة بالكامل الأول، وبعدها بس بناخد السيطرة.
+   cache.add مش بيرجّع غير لما الملف يتخزن كامل، فالنسخة نص-نص مش بتتخزن. */
 self.addEventListener('install', (event) => {
     event.waitUntil((async () => {
         const cache = await caches.open(BUILD);
@@ -29,6 +31,13 @@ self.addEventListener('activate', (event) => {
     })());
 });
 
+/* الصفحة بتسأل: إنت أنهي نسخة؟ */
+self.addEventListener('message', (event) => {
+    if (!event.data || event.data.type !== 'sw-build') return;
+    const cl = event.source;
+    if (cl && cl.postMessage) { try { cl.postMessage({ type: 'sw-build', build: BUILD }); } catch (e) {} }
+});
+
 self.addEventListener('fetch', (event) => {
     const req = event.request;
     if (req.method !== 'GET') return;
@@ -36,78 +45,69 @@ self.addEventListener('fetch', (event) => {
     try { url = new URL(req.url); } catch (e) { return; }
     if (NEVER.test(url.hostname)) return;
     if (req.mode === 'navigate') { event.respondWith(navFirst(req)); return; }
-    /* ملف التطبيق نفسه بيتجاب من الشبكة الأول كل مرة، عشان أي تعديل يوصل على طول
-       ومن غير ما حد يفضل على نسخة قديمة — ولو مفيش نت بيخدم من المحفوظ */
-    /* ملف التطبيق والصفحة: المحفوظ الأول (فتح فوري) والتحديث في الخلفية.
-       أي نسخة جديدة بتوصل من الـinstall بتاع عامل الخدمة نفسه، مش باستنى الشبكة كل فتحة. */
+    /* ملف التطبيق والصفحة: الشبكة الأول. لو فيه رفع جديد بيوصل على طول،
+       ولو مفيش نت بيرجع للمحفوظ. كده عمره ما يخلط نسختين. */
     if (url.origin === self.location.origin && /\/(app\.js|index\.html)$/.test(url.pathname)) {
-        event.respondWith(cacheFirst(req));
+        event.respondWith(netFirst(req));
         return;
     }
+    /* سكربتات فايربيز: عنوانها فيه رقم النسخة ومش بتتغير، فالمحفوظ مضمون */
+    if (url.hostname === 'www.gstatic.com') { event.respondWith(cacheFirst(req)); return; }
     if (url.origin === self.location.origin) { event.respondWith(cacheFirst(req)); return; }
-    event.respondWith(staleWhileRevalidate(req));
+    event.respondWith(cacheFirst(req));
 });
 
 function timeout(ms) {
     return new Promise((resolve) => setTimeout(() => resolve(null), ms));
 }
 
-/* الصفحة نفسها: الشبكة الأول (عشان أي نسخة جديدة تبان)، ولو مفيش نت نخدمها من الكاش */
-async function navFirst(req) {
-    const cache = await caches.open(BUILD);
-    const hit0 = (await cache.match(req)) || (await cache.match('./index.html')) || (await cache.match('./'));
-    if (hit0) {
-        /* عندنا نسخة محفوظة: بنخدمها على طول، وبنحدّثها في الخلفية */
-        try { fetch(req).then((r) => { if (r && r.ok) cache.put('./index.html', r.clone()); }).catch(() => {}); } catch (e) { /* ignore */ }
-        return hit0;
-    }
-    try {
-        const fresh = await Promise.race([fetch(req), timeout(3500)]);
-        if (fresh && fresh.ok) {
-            cache.put('./index.html', fresh.clone());
-            return fresh;
-        }
-    } catch (e) { /* أوفلاين */ }
-    const hit = (await cache.match(req)) || (await cache.match('./index.html')) || (await cache.match('./'));
-    if (hit) return hit;
-    return new Response('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><body style="font:16px system-ui;padding:24px;text-align:center">مفيش نت ومفيش نسخة محفوظة. افتح الصفحة مرة والنت شغال.</body></html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 200 });
+/* لو الكاش الحالي مش لاقي، بندور في أي كاش تاني قبل ما نقول مفيش */
+async function anyCache(req) {
+    try { return await caches.match(req, { ignoreSearch: false }); } catch (e) { return null; }
 }
 
-/* الشبكة الأول بمهلة قصيرة، وبعدها المحفوظ */
-async function freshFirst(req) {
+/* الصفحة نفسها: الشبكة الأول، وبعدها المحفوظ */
+async function navFirst(req) {
     const cache = await caches.open(BUILD);
     try {
-        const fresh = await Promise.race([fetch(req), timeout(2500)]);
+        const fresh = await Promise.race([fetch(req), timeout(6000)]);
         if (fresh && fresh.ok) {
-            cache.put(req, fresh.clone());
+            cache.put('./index.html', fresh.clone()).catch(() => {});
             return fresh;
         }
         if (fresh) return fresh;
     } catch (e) { /* أوفلاين */ }
-    const hit = (await cache.match(req, { ignoreSearch: true })) || (await cache.match(req));
+    const hit = (await cache.match(req)) || (await cache.match('./index.html')) || (await cache.match('./')) || (await anyCache(req));
+    if (hit) return hit;
+    return new Response('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><body style="font:16px system-ui;padding:24px;text-align:center">مفيش نت ومفيش نسخة محفوظة. افتح الصفحة مرة والنت شغال.</body></html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 200 });
+}
+
+/* الشبكة الأول بمهلة، وبعدها المحفوظ (وبدور في الكاش القديم لو لزم) */
+async function netFirst(req) {
+    const cache = await caches.open(BUILD);
+    try {
+        const fresh = await Promise.race([fetch(req), timeout(8000)]);
+        if (fresh && fresh.ok) {
+            cache.put(req, fresh.clone()).catch(() => {});
+            return fresh;
+        }
+        if (fresh) return fresh;
+    } catch (e) { /* أوفلاين */ }
+    const hit = (await cache.match(req)) || (await cache.match(req, { ignoreSearch: true })) || (await anyCache(req));
     if (hit) return hit;
     try { return await fetch(req); } catch (e) { return Response.error(); }
 }
 
 async function cacheFirst(req) {
     const cache = await caches.open(BUILD);
-    const hit = await cache.match(req, { ignoreSearch: true });
+    const hit = (await cache.match(req, { ignoreSearch: true })) || (await cache.match(req));
     if (hit) return hit;
     try {
         const fresh = await fetch(req);
-        if (fresh && fresh.ok) cache.put(req, fresh.clone());
+        if (fresh && fresh.ok) cache.put(req, fresh.clone()).catch(() => {});
         return fresh;
     } catch (e) {
-        return hit || Response.error();
+        const alt = await anyCache(req);
+        return alt || Response.error();
     }
-}
-
-async function staleWhileRevalidate(req) {
-    const cache = await caches.open(BUILD);
-    const hit = await cache.match(req);
-    const net = fetch(req).then((fresh) => {
-        if (fresh && (fresh.ok || fresh.type === 'opaque')) cache.put(req, fresh.clone());
-        return fresh;
-    }).catch(() => null);
-    return hit || (await net) || Response.error();
 }

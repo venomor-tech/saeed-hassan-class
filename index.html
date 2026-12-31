@@ -15,11 +15,11 @@
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="dns-prefetch" href="https://firestore.googleapis.com">
-<link rel="preload" as="script" href="app.js">
+<link rel="preload" as="script" href="app.js?v=113">
 <script>window.__fbSdkTags = 1;</script>
-<script async src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script async src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-<script async src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <style>
 :root {
     --f-bg: #F6F7F8;
@@ -400,14 +400,14 @@ window.__appRetry = function () {
   window.__appTry++;
   setTimeout(function () {
     var s = document.createElement('script');
-    s.src = 'app.js?r=' + window.__appTry;
+    s.src = 'app.js?v=113&r=' + window.__appTry;
     s.defer = true;
     s.onerror = window.__appRetry;
     document.head.appendChild(s);
   }, 1200);
 };
 </script>
-<script defer src="app.js" onerror="window.__appRetry()"></script>
+<script defer src="app.js?v=113" onerror="window.__appRetry()"></script>
 </head>
 <body>
 <div id="app"><div class="f-app"><div class="f-top"><div class="f-top-ctx"><div class="f-top-brand"><span class="f-brand"><span class="f-brand-name">تقيمي</span><span class="f-brand-sub">أ. سعيد حسن</span></span></div></div></div><div id="boot"><div class="b1">تقيمي</div><div class="b2">أ. سعيد حسن</div><div class="b3" id="boot-msg">بنجهز بياناتك…</div></div></div></div>
@@ -428,9 +428,14 @@ if ('serviceWorker' in navigator) {
   });
   /* النسخة الجديدة لما تاخد السيطرة: الصفحة المفتوحة بتتحدّث مرة واحدة لوحدها */
   var reloadedOnce = false;
+  var PAGE_BUILD = 'taqimi-2026-12-30-113';
+  function markReload(b) { try { sessionStorage.setItem('swReloadedFor', String(b || '1')); } catch (e) {} }
+  function alreadyReloadedFor(b) { try { return sessionStorage.getItem('swReloadedFor') === String(b || '1'); } catch (e) { return false; } }
   navigator.serviceWorker.addEventListener('controllerchange', function () {
     if (reloadedOnce) return;
     if (!hadCtl) { hadCtl = true; return; }
+    /* نفس النسخة اللي عملت ريفريش مرة؟ منعملش تاني — مفيش لوب */
+    if (alreadyReloadedFor(PAGE_BUILD)) return;
     /* فيه كلام مكتوب في فورم ولسه متحفظش؟ منعملش ريفريش: بنسيب شريط «حدّث» هو اللي يسأل */
     if (typeof window.__formDirty === 'function' && window.__formDirty()) {
       setTimeout(function () {
@@ -439,6 +444,7 @@ if ('serviceWorker' in navigator) {
       return;
     }
     reloadedOnce = true;
+    markReload(PAGE_BUILD);
     try { window.location.reload(); } catch (e) {}
   });
   window.addEventListener('load', function () {
